@@ -6,6 +6,7 @@ import type {
   MedalTier,
   SaveData,
 } from '../types/game'
+import { cgDataGetItem, cgDataSetItem } from './crazyGames'
 
 const SAVE_KEY = 'apex_drift_save_v1'
 const GHOST_KEY_PREFIX = 'apex_drift_ghost_'
@@ -39,11 +40,10 @@ export function createDefaultSave(): SaveData {
   }
 }
 
-export function loadSaveData(): SaveData {
+function parseSaveData(raw: string | null): SaveData {
   const defaults = createDefaultSave()
+  if (!raw) return defaults
   try {
-    const raw = window.localStorage.getItem(SAVE_KEY)
-    if (!raw) return defaults
     const parsed = JSON.parse(raw) as Partial<SaveData>
 
     const unlockedTracks = new Set<string>([
@@ -92,12 +92,76 @@ export function loadSaveData(): SaveData {
   }
 }
 
-export function writeSaveData(save: SaveData): void {
+export function loadSaveData(): SaveData {
   try {
-    window.localStorage.setItem(SAVE_KEY, JSON.stringify(save))
+    const raw = window.localStorage.getItem(SAVE_KEY)
+    return parseSaveData(raw)
+  } catch {
+    return createDefaultSave()
+  }
+}
+
+export function writeSaveData(save: SaveData): void {
+  const serialized = JSON.stringify(save)
+  try {
+    window.localStorage.setItem(SAVE_KEY, serialized)
   } catch {
     // Ignore storage quota / sandbox errors
   }
+  cgDataSetItem(SAVE_KEY, serialized)
+}
+
+export function hydrateSaveFromCrazyData(): SaveData | null {
+  const cloudRaw = cgDataGetItem(SAVE_KEY)
+  if (!cloudRaw) {
+    // Mirror existing local progress up to CrazyGames cloud save
+    const current = loadSaveData()
+    cgDataSetItem(SAVE_KEY, JSON.stringify(current))
+    return null
+  }
+
+  const local = loadSaveData()
+  const cloud = parseSaveData(cloudRaw)
+
+  const mergedTimes: Record<string, number> = { ...local.bestTimes }
+  for (const [tid, t] of Object.entries(cloud.bestTimes)) {
+    if (typeof t === 'number' && Number.isFinite(t)) {
+      mergedTimes[tid] =
+        mergedTimes[tid] !== undefined ? Math.min(mergedTimes[tid], t) : t
+    }
+  }
+
+  const mergedMedals: Record<string, MedalTier> = { ...local.bestMedals }
+  for (const [tid, m] of Object.entries(cloud.bestMedals)) {
+    mergedMedals[tid] = getBetterMedal(mergedMedals[tid], m)
+  }
+
+  const unlockedTracks = Array.from(
+    new Set([...local.unlockedTrackIds, ...cloud.unlockedTrackIds]),
+  )
+  const unlockedCars = Array.from(
+    new Set<CarId>([...local.unlockedCarIds, ...cloud.unlockedCarIds]),
+  )
+
+  const localIsFresh =
+    local.totalCoins === 0 &&
+    Object.keys(local.bestTimes).length === 0 &&
+    local.unlockedCarIds.length <= DEFAULT_UNLOCKED_CARS.length
+
+  const merged: SaveData = {
+    racerName: localIsFresh ? cloud.racerName : local.racerName,
+    ghostEnabled: localIsFresh ? cloud.ghostEnabled : local.ghostEnabled,
+    totalCoins: Math.max(local.totalCoins, cloud.totalCoins),
+    bestTimes: mergedTimes,
+    bestMedals: mergedMedals,
+    unlockedTrackIds: unlockedTracks,
+    unlockedCarIds: unlockedCars,
+    selectedCarId: localIsFresh ? cloud.selectedCarId : local.selectedCarId,
+    handlingMode: localIsFresh ? cloud.handlingMode : local.handlingMode,
+  }
+
+  writeSaveData(merged)
+  return merged
 }
 
 function isValidGhostFrame(f: unknown): f is GhostFrame {

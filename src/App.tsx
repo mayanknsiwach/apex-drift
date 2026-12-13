@@ -28,10 +28,20 @@ import {
   encodeChallenge,
   extractChallengeFromHash,
 } from './utils/challengeCodec'
+import {
+  cgCreateInviteLink,
+  cgGetInviteParam,
+  cgRequestMidgameAd,
+  cgRequestRewardedAd,
+  getCrazyGamesStatus,
+  initCrazyGamesSdk,
+} from './utils/crazyGames'
+import type { CrazyGamesStatus } from './utils/crazyGames'
 import { buildRoomInviteUrl, extractRoomFromHash } from './utils/roomLink'
 import {
   getBetterMedal,
   getMedalBonus,
+  hydrateSaveFromCrazyData,
   loadGhostRecording,
   loadSaveData,
   sanitizeRacerName,
@@ -69,8 +79,13 @@ export function App() {
   const feedbackIdRef = useRef(0)
   const feedbackTimersRef = useRef<number[]>([])
   const lastFinishedRecordingRef = useRef<GhostRecording | null>(null)
+  const singlePlayerCompletionsRef = useRef(0)
+  const pendingMidgameAdRef = useRef(false)
+  const adBusyRef = useRef(false)
 
   const [saveData, setSaveData] = useState<SaveData>(loadSaveData)
+  const [cgStatus, setCgStatus] = useState<CrazyGamesStatus>(getCrazyGamesStatus)
+  const [isRewardedAdBusy, setIsRewardedAdBusy] = useState(false)
   const [activeTrackId, setActiveTrackId] = useState<string>(COASTAL_VIADUCT_TRACK.id)
   const [uiOverlay, setUiOverlay] = useState<UiOverlay>('NONE')
   const [previewCarId, setPreviewCarId] = useState<CarId>(saveData.selectedCarId)
@@ -161,6 +176,12 @@ export function App() {
       multiplayerRank: number | null
     }) => {
       lastFinishedRecordingRef.current = info.recording
+      if (info.multiplayerRank === null) {
+        singlePlayerCompletionsRef.current += 1
+        if (singlePlayerCompletionsRef.current % 3 === 0) {
+          pendingMidgameAdRef.current = true
+        }
+      }
       setSaveData((prev) => {
         const prevBest = prev.bestTimes[info.trackId]
         const isNewBest = prevBest === undefined || info.finishTime < prevBest
@@ -246,7 +267,44 @@ export function App() {
       )
     }
 
+    let cancelled = false
+    void initCrazyGamesSdk().then(async (nextCg) => {
+      if (cancelled) return
+      setCgStatus(nextCg)
+      if (!nextCg.isCrazyGamesEnv) return
+
+      const hydrated = hydrateSaveFromCrazyData()
+      if (hydrated) {
+        setSaveData(hydrated)
+        setPreviewCarId(hydrated.selectedCarId)
+        engine.setCar(hydrated.selectedCarId)
+        engine.setHandlingMode(hydrated.handlingMode)
+        engine.setRacerName(hydrated.racerName)
+        engine.setGhostEnabled(hydrated.ghostEnabled)
+      }
+
+      const cgRoom = cgGetInviteParam('room')
+      if (cgRoom && /^[A-Z0-9]{4}$/i.test(cgRoom) && !initialRoomCode) {
+        setUiOverlay('MULTIPLAYER')
+        setIsJoiningRoom(true)
+        await engine.joinMultiplayerRoom(cgRoom.toUpperCase())
+        if (!cancelled) {
+          setIsJoiningRoom(false)
+        }
+        return
+      }
+
+      const cgChallenge = cgGetInviteParam('challenge')
+      if (cgChallenge && !extractChallengeFromHash(window.location.hash)) {
+        const decoded = await decodeChallenge(cgChallenge)
+        if (!cancelled && decoded) {
+          setIncomingChallenge(decoded)
+        }
+      }
+    })
+
     return () => {
+      cancelled = true
       setInputManager(null)
       engineRef.current = null
       engine.dispose()
@@ -415,30 +473,88 @@ export function App() {
     [shareRecording],
   )
 
-  const handleNextTrack = useCallback((nextTrackId: string) => {
-    setActiveChallenge(null)
-    engineRef.current?.setChallengeGhost(null)
-    setSaveData((prev) => {
-      const unlockedSet = new Set(prev.unlockedTrackIds)
-      unlockedSet.add(nextTrackId)
-      const nextSave: SaveData = {
-        ...prev,
-        unlockedTrackIds: Array.from(unlockedSet),
-      }
-      writeSaveData(nextSave)
-      return nextSave
-    })
-    setActiveTrackId(nextTrackId)
-    setUiOverlay('NONE')
-    setFeedbacks([])
-    engineRef.current?.startRace(nextTrackId)
-  }, [])
+  const maybeShowMidgameAd = useCallback(async () => {
+    if (
+      !pendingMidgameAdRef.current ||
+      !cgStatus.isCrazyGamesEnv ||
+      cgStatus.hasAdblock ||
+      adBusyRef.current
+    ) {
+      return
+    }
+    pendingMidgameAdRef.current = false
+    adBusyRef.current = true
+    try {
+      await cgRequestMidgameAd(
+        () => engineRef.current?.setAdPaused(true),
+        () => engineRef.current?.setAdPaused(false),
+      )
+    } finally {
+      adBusyRef.current = false
+    }
+  }, [cgStatus.hasAdblock, cgStatus.isCrazyGamesEnv])
 
-  const handleRestart = useCallback(() => {
+  const handleWatchRewardedAd = useCallback(async () => {
+    if (adBusyRef.current || isRewardedAdBusy) return
+    adBusyRef.current = true
+    setIsRewardedAdBusy(true)
+    try {
+      const rewarded = await cgRequestRewardedAd(
+        () => engineRef.current?.setAdPaused(true),
+        () => engineRef.current?.setAdPaused(false),
+      )
+      if (rewarded) {
+        setSaveData((prev) => {
+          const next: SaveData = {
+            ...prev,
+            totalCoins: prev.totalCoins + 50,
+          }
+          writeSaveData(next)
+          return next
+        })
+        showShareToast('+50 COINS AWARDED!')
+      } else {
+        showShareToast('AD UNAVAILABLE RIGHT NOW')
+      }
+    } finally {
+      adBusyRef.current = false
+      setIsRewardedAdBusy(false)
+    }
+  }, [isRewardedAdBusy, showShareToast])
+
+  const handleNextTrack = useCallback(
+    async (nextTrackId: string) => {
+      if (adBusyRef.current) return
+      await maybeShowMidgameAd()
+      setActiveChallenge(null)
+      engineRef.current?.setChallengeGhost(null)
+      setSaveData((prev) => {
+        const unlockedSet = new Set(prev.unlockedTrackIds)
+        unlockedSet.add(nextTrackId)
+        const nextSave: SaveData = {
+          ...prev,
+          unlockedTrackIds: Array.from(unlockedSet),
+        }
+        writeSaveData(nextSave)
+        return nextSave
+      })
+      setActiveTrackId(nextTrackId)
+      setUiOverlay('NONE')
+      setFeedbacks([])
+      engineRef.current?.startRace(nextTrackId)
+    },
+    [maybeShowMidgameAd],
+  )
+
+  const handleRestart = useCallback(async () => {
+    if (adBusyRef.current) return
+    if (!telemetry.multiplayer?.roomCode && telemetry.phase === 'FINISHED') {
+      await maybeShowMidgameAd()
+    }
     setSharedChallengeUrl(null)
     setFeedbacks([])
     engineRef.current?.restartRace()
-  }, [])
+  }, [maybeShowMidgameAd, telemetry.multiplayer?.roomCode, telemetry.phase])
 
   const handleBackToMenu = useCallback(() => {
     setSharedChallengeUrl(null)
@@ -494,6 +610,39 @@ export function App() {
 
   const handleCopyRoomInvite = useCallback(
     async (roomCode: string) => {
+      if (cgStatus.isCrazyGamesEnv) {
+        const cgUrl = cgCreateInviteLink({ room: roomCode })
+        if (!cgUrl) {
+          showShareToast(`ROOM CODE: ${roomCode}`)
+          return
+        }
+        setSharedInviteUrl(cgUrl)
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          try {
+            await navigator.clipboard.writeText(cgUrl)
+            showShareToast('INVITE LINK COPIED!')
+            return
+          } catch {
+            // Fall through to execCommand fallback
+          }
+        }
+        const ta = document.createElement('textarea')
+        ta.value = cgUrl
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        let copied = false
+        try {
+          copied = document.execCommand('copy')
+        } catch {
+          copied = false
+        }
+        document.body.removeChild(ta)
+        showShareToast(copied ? 'INVITE LINK COPIED!' : 'INVITE LINK READY!')
+        return
+      }
+
       const url = buildRoomInviteUrl(roomCode)
       setSharedInviteUrl(url)
       if (navigator.share && isTouchDevice) {
@@ -535,7 +684,7 @@ export function App() {
       document.body.removeChild(ta)
       showShareToast(copied ? 'INVITE LINK COPIED!' : 'INVITE LINK READY!')
     },
-    [isTouchDevice, showShareToast],
+    [cgStatus.isCrazyGamesEnv, isTouchDevice, showShareToast],
   )
 
   const handleSelectMultiplayerTrack = useCallback((trackId: string) => {
@@ -766,6 +915,7 @@ export function App() {
           activeTrackId={activeTrackId}
           saveData={saveData}
           sharedChallengeUrl={sharedChallengeUrl}
+          hideExternalChallengeShare={cgStatus.isCrazyGamesEnv}
           onSelectAndPlay={handleSelectAndPlayTrack}
           onShareTrackChallenge={handleShareTrackChallenge}
           onUnlockTrack={handleUnlockTrack}
@@ -780,6 +930,11 @@ export function App() {
         <GarageModal
           previewCarId={previewCarId}
           saveData={saveData}
+          canShowRewardedAd={cgStatus.isCrazyGamesEnv && !cgStatus.hasAdblock}
+          isAdLoading={isRewardedAdBusy}
+          onWatchRewardedAd={() => {
+            void handleWatchRewardedAd()
+          }}
           onPreviewCar={handlePreviewCar}
           onEquipCar={handleEquipCar}
           onUnlockCar={handleUnlockCar}
@@ -796,9 +951,19 @@ export function App() {
           activeChallenge={activeChallenge}
           hasShareableGhost={finishResult.hasShareableGhost}
           sharedChallengeUrl={sharedChallengeUrl}
+          hideExternalChallengeShare={cgStatus.isCrazyGamesEnv}
+          canShowRewardedAd={cgStatus.isCrazyGamesEnv && !cgStatus.hasAdblock}
+          isAdLoading={isRewardedAdBusy}
+          onWatchRewardedAd={() => {
+            void handleWatchRewardedAd()
+          }}
           onShareChallenge={handleShareFinishChallenge}
-          onNextTrack={handleNextTrack}
-          onRestart={handleRestart}
+          onNextTrack={(id) => {
+            void handleNextTrack(id)
+          }}
+          onRestart={() => {
+            void handleRestart()
+          }}
           onMenu={handleBackToMenu}
         />
       )}

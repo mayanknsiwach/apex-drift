@@ -4,6 +4,9 @@ import type { CarId, SaveData } from '../types/game'
 interface GarageModalProps {
   previewCarId: CarId
   saveData: SaveData
+  canShowRewardedAd?: boolean
+  isAdLoading?: boolean
+  onWatchRewardedAd?: () => void
   onPreviewCar: (carId: CarId) => void
   onEquipCar: (carId: CarId) => void
   onUnlockCar: (carId: CarId, cost: number) => void
@@ -13,6 +16,9 @@ interface GarageModalProps {
 export function GarageModal({
   previewCarId,
   saveData,
+  canShowRewardedAd = false,
+  isAdLoading = false,
+  onWatchRewardedAd,
   onPreviewCar,
   onEquipCar,
   onUnlockCar,
@@ -124,6 +130,17 @@ export function GarageModal({
             onClick={() => onUnlockCar(car.id, car.price)}
           >
             UNLOCK ({car.price} COINS)
+          </button>
+        )}
+
+        {canShowRewardedAd && onWatchRewardedAd && (
+          <button
+            type="button"
+            className="reward-ad-btn"
+            disabled={isAdLoading}
+            onClick={onWatchRewardedAd}
+          >
+            {isAdLoading ? 'LOADING AD...' : '+50 COINS (AD)'}
           </button>
         )}
       </div>

@@ -8,6 +8,7 @@ interface TrackSelectProps {
   activeTrackId: string
   saveData: SaveData
   sharedChallengeUrl: string | null
+  hideExternalChallengeShare?: boolean
   onSelectAndPlay: (trackId: string) => void
   onShareTrackChallenge: (trackId: string) => void
   onUnlockTrack: (trackId: string, cost: number) => void
@@ -23,6 +24,7 @@ export function TrackSelect({
   activeTrackId,
   saveData,
   sharedChallengeUrl,
+  hideExternalChallengeShare = false,
   onSelectAndPlay,
   onShareTrackChallenge,
   onUnlockTrack,
@@ -47,7 +49,7 @@ export function TrackSelect({
           </div>
         </div>
 
-        {sharedChallengeUrl && (
+        {sharedChallengeUrl && !hideExternalChallengeShare && (
           <input
             type="text"
             readOnly
@@ -115,7 +117,7 @@ export function TrackSelect({
                     >
                       {isActive ? 'PLAY TRACK' : 'RACE'}
                     </button>
-                    {hasSavedGhost && (
+                    {hasSavedGhost && !hideExternalChallengeShare && (
                       <button
                         type="button"
                         className="track-share-btn"

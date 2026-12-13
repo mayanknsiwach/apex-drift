@@ -11,6 +11,10 @@ interface FinishOverlayProps {
   activeChallenge: GhostRecording | null
   hasShareableGhost: boolean
   sharedChallengeUrl: string | null
+  hideExternalChallengeShare?: boolean
+  canShowRewardedAd?: boolean
+  isAdLoading?: boolean
+  onWatchRewardedAd?: () => void
   onShareChallenge: () => void
   onNextTrack: (trackId: string) => void
   onRestart: () => void
@@ -38,6 +42,10 @@ export function FinishOverlay({
   activeChallenge,
   hasShareableGhost,
   sharedChallengeUrl,
+  hideExternalChallengeShare = false,
+  canShowRewardedAd = false,
+  isAdLoading = false,
+  onWatchRewardedAd,
   onShareChallenge,
   onNextTrack,
   onRestart,
@@ -104,7 +112,18 @@ export function FinishOverlay({
         )}
 
         <div className="finish-actions">
-          {hasShareableGhost && (
+          {canShowRewardedAd && onWatchRewardedAd && (
+            <button
+              type="button"
+              className="reward-ad-btn"
+              disabled={isAdLoading}
+              onClick={onWatchRewardedAd}
+            >
+              {isAdLoading ? 'LOADING AD...' : '+50 COINS (AD)'}
+            </button>
+          )}
+
+          {hasShareableGhost && !hideExternalChallengeShare && (
             <>
               <button
                 type="button"

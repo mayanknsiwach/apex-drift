@@ -17,6 +17,11 @@ import type {
   TrackDefinition,
 } from '../types/game'
 import { loadGhostRecording, saveGhostRecordingIfBest } from '../utils/storage'
+import {
+  cgGameplayStart,
+  cgGameplayStop,
+  notifySceneReady,
+} from '../utils/crazyGames'
 import { AudioManager, surfaceIdToAudioType } from './AudioManager'
 import { CameraRig } from './CameraRig'
 import { CarMesh } from './CarMesh'
@@ -85,6 +90,7 @@ export class GameEngine {
   private racerName: string
   private ghostEnabled: boolean
   private isPaused = false
+  private isAdPaused = false
   private mpMenuOpen = false
   private lastAudioSurface: SurfaceType
   private phase: RunPhase = 'TITLE'
@@ -325,11 +331,22 @@ export class GameEngine {
     document.addEventListener('visibilitychange', this.handleVisibilityAutoPause)
     this.emitTelemetry()
     this.startLoop()
+    notifySceneReady()
   }
 
   private handleVisibilityAutoPause = (): void => {
-    if (document.hidden && this.phase === 'RACING' && !this.isPaused) {
-      this.setPaused(true)
+    if (document.hidden) {
+      cgGameplayStop()
+      if (this.phase === 'RACING' && !this.isPaused) {
+        this.setPaused(true)
+      }
+    } else if (
+      this.phase === 'RACING' &&
+      !this.isPaused &&
+      !this.isAdPaused &&
+      !(this.multiplayer.isInRoom() && this.countdownLocked)
+    ) {
+      cgGameplayStart()
     }
   }
 
@@ -350,18 +367,35 @@ export class GameEngine {
     this.challengeGhost = recording
   }
 
+  public setAdPaused(paused: boolean): void {
+    this.isAdPaused = paused
+    this.audio.setPaused(paused || this.isPaused)
+    if (paused) {
+      this.inputManager.clearTouchPointers()
+      cgGameplayStop()
+    } else if (
+      this.phase === 'RACING' &&
+      !this.isPaused &&
+      !(this.multiplayer.isInRoom() && this.countdownLocked)
+    ) {
+      cgGameplayStart()
+    }
+    this.emitTelemetry()
+  }
+
   public setPaused(paused: boolean): void {
     if (this.phase !== 'RACING') {
       this.isPaused = false
       this.mpMenuOpen = false
-      this.audio.setPaused(false)
+      this.audio.setPaused(this.isAdPaused)
+      cgGameplayStop()
       return
     }
     if (this.multiplayer.isInRoom()) {
       // Live multiplayer never freezes physics or shared stopwatch
       this.isPaused = false
       this.mpMenuOpen = paused
-      this.audio.setPaused(false)
+      this.audio.setPaused(this.isAdPaused)
       if (paused) {
         this.inputManager.clearTouchPointers()
       }
@@ -370,9 +404,12 @@ export class GameEngine {
     }
     this.isPaused = paused
     this.mpMenuOpen = false
-    this.audio.setPaused(paused)
+    this.audio.setPaused(paused || this.isAdPaused)
     if (paused) {
       this.inputManager.clearTouchPointers()
+      cgGameplayStop()
+    } else if (!this.isAdPaused) {
+      cgGameplayStart()
     }
     this.emitTelemetry()
   }
@@ -461,6 +498,7 @@ export class GameEngine {
     this.carMesh.sync(this.physics.state, this.worldElapsed)
     this.updateSunFollow()
     this.cameraRig.snapTo(this.physics.state, this.phase)
+    cgGameplayStart()
     this.emitTelemetry()
   }
 
@@ -476,7 +514,8 @@ export class GameEngine {
   public enterTitleScreen(): void {
     this.isPaused = false
     this.mpMenuOpen = false
-    this.audio.setPaused(false)
+    this.audio.setPaused(this.isAdPaused)
+    cgGameplayStop()
     this.disposeGhostMesh()
     this.ghostManager.setActiveGhost(null)
     if (this.multiplayer.isInRoom()) {
@@ -633,7 +672,8 @@ export class GameEngine {
     this.audio.unlock()
     this.isPaused = false
     this.mpMenuOpen = false
-    this.audio.setPaused(false)
+    this.audio.setPaused(this.isAdPaused)
+    cgGameplayStop()
     this.disposeGhostMesh()
     this.ghostManager.setActiveGhost(null)
 
@@ -677,13 +717,15 @@ export class GameEngine {
     this.carMesh.sync(this.physics.state, this.worldElapsed)
     this.updateSunFollow()
     this.cameraRig.snapTo(this.physics.state, this.phase)
+    cgGameplayStart()
     this.emitTelemetry()
   }
 
   private returnToMultiplayerLobby(): void {
     this.isPaused = false
     this.mpMenuOpen = false
-    this.audio.setPaused(false)
+    this.audio.setPaused(this.isAdPaused)
+    cgGameplayStop()
     this.disposeGhostMesh()
     this.activeMultiplayerStartAt = 0
     this.countdownLocked = false
@@ -699,7 +741,8 @@ export class GameEngine {
 
   public enterGarage(): void {
     this.isPaused = false
-    this.audio.setPaused(false)
+    this.audio.setPaused(this.isAdPaused)
+    cgGameplayStop()
     this.disposeGhostMesh()
     this.phase = 'GARAGE'
     this.resetToShowcase()
@@ -714,13 +757,14 @@ export class GameEngine {
     this.carMesh.sync(this.physics.state, this.worldElapsed)
     this.updateSunFollow()
     this.cameraRig.snapTo(this.physics.state, this.phase)
+    cgGameplayStart()
     this.emitTelemetry()
   }
 
   public startRace(trackId?: string): void {
     this.audio.unlock()
     this.isPaused = false
-    this.audio.setPaused(false)
+    this.audio.setPaused(this.isAdPaused)
 
     if (trackId && trackId !== this.trackDef.id) {
       this.loadTrack(trackId)
@@ -744,6 +788,7 @@ export class GameEngine {
     this.carMesh.sync(this.physics.state, this.worldElapsed)
     this.updateSunFollow()
     this.cameraRig.snapTo(this.physics.state, this.phase)
+    cgGameplayStart()
     this.emitTelemetry()
   }
 
@@ -797,7 +842,7 @@ export class GameEngine {
       const frameDt = Math.min(0.1, Math.max(0, (nowMs - this.lastFrameMs) / 1000))
       this.lastFrameMs = nowMs
 
-      if (!this.isPaused) {
+      if (!this.isPaused && !this.isAdPaused) {
         this.worldElapsed += frameDt
 
         if (this.scrapeSparkCooldown > 0) {
@@ -835,6 +880,7 @@ export class GameEngine {
               this.countdownDisplayText = 'GO!'
               this.audio.playCountdownBeep(true)
               this.multiplayer.promoteStatusToRacing()
+              cgGameplayStart()
               this.emitTelemetry()
             } else if (this.goDisplayTimer > 0) {
               this.goDisplayTimer = Math.max(0, this.goDisplayTimer - frameDt)
@@ -932,6 +978,7 @@ export class GameEngine {
         if (this.phase === 'RACING' && this.physics.state.finished) {
           this.phase = 'FINISHED'
           this.disposeGhostMesh()
+          cgGameplayStop()
           this.emitTelemetry()
         }
 
@@ -1006,6 +1053,7 @@ export class GameEngine {
 
   public dispose(): void {
     this.disposed = true
+    cgGameplayStop()
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId)
       this.rafId = null
