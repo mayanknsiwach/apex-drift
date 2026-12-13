@@ -1,0 +1,367 @@
+import * as THREE from 'three'
+import type {
+  CurbSide,
+  SurfaceType,
+  TrackDefinition,
+  TrackQueryResult,
+  TrackRatioRange,
+  TrackSample,
+} from '../types/game'
+
+const WORLD_UP = new THREE.Vector3(0, 1, 0)
+const OVERHANG_FORGIVENESS = 0.65
+const JUMP_RAMP_LENGTH = 24
+const OPEN_RAMP_WALL_LENGTH = 15
+
+function inRanges(ratio: number, ranges: ReadonlyArray<TrackRatioRange>): boolean {
+  for (let i = 0; i < ranges.length; i++) {
+    if (ratio >= ranges[i].startRatio && ratio <= ranges[i].endRatio) {
+      return true
+    }
+  }
+  return false
+}
+
+function smoothstep(t: number): number {
+  const c = Math.max(0, Math.min(1, t))
+  return c * c * (3 - 2 * c)
+}
+
+function resolveSurfaceAtRatio(
+  ratio: number,
+  definition: TrackDefinition,
+): SurfaceType {
+  if (definition.surfaceOverrides) {
+    for (let i = 0; i < definition.surfaceOverrides.length; i++) {
+      const ov = definition.surfaceOverrides[i]
+      if (ratio >= ov.startRatio && ratio <= ov.endRatio) {
+        return ov.surface
+      }
+    }
+  }
+  return definition.primarySurface
+}
+
+export class TrackSpline {
+  public readonly definition: TrackDefinition
+  public readonly samples: TrackSample[]
+  public readonly totalLength: number
+  public readonly checkpointSampleIndices: number[]
+
+  constructor(definition: TrackDefinition) {
+    this.definition = definition
+
+    const rawSections =
+      definition.sections.length > 0
+        ? definition.sections
+        : [{ controlPoints: definition.controlPoints, sampleCount: definition.sampleCount }]
+
+    const tempSamples: Array<{
+      sectionId: number
+      position: THREE.Vector3
+      tangent: THREE.Vector3
+      right: THREE.Vector3
+      width: number
+      distance: number
+      innerCurbSide: CurbSide
+      distToSectionEnd: number
+      endsWithJumpRamp: boolean
+    }> = []
+
+    let cumulativeDist = 0
+
+    for (let secIdx = 0; secIdx < rawSections.length; secIdx++) {
+      const sec = rawSections[secIdx]
+      const vectors = sec.controlPoints.map((cp) => new THREE.Vector3(cp.x, cp.y, cp.z))
+      const curve = new THREE.CatmullRomCurve3(vectors, false, 'centripetal', 0.5)
+      const count = sec.sampleCount
+      const spacedPoints = curve.getSpacedPoints(count - 1)
+      const cpWidths = sec.controlPoints.map((cp) => cp.width ?? definition.defaultWidth)
+
+      const secDistances: number[] = new Array(count)
+      secDistances[0] = 0
+      for (let i = 1; i < count; i++) {
+        secDistances[i] = secDistances[i - 1] + spacedPoints[i].distanceTo(spacedPoints[i - 1])
+      }
+      const secTotal = secDistances[count - 1]
+
+      const tangents: THREE.Vector3[] = new Array(count)
+      for (let i = 0; i < count; i++) {
+        const prev = spacedPoints[Math.max(0, i - 1)]
+        const next = spacedPoints[Math.min(count - 1, i + 1)]
+        tangents[i] = new THREE.Vector3().subVectors(next, prev).normalize()
+      }
+
+      for (let i = 0; i < count; i++) {
+        const secProgress = secTotal > 0 ? secDistances[i] / secTotal : 0
+        const tangent = tangents[i]
+        const right = new THREE.Vector3().crossVectors(tangent, WORLD_UP).normalize()
+        const width = this.sampleWidth(secProgress, cpWidths)
+
+        const prevT = tangents[Math.max(0, i - 4)]
+        const nextT = tangents[Math.min(count - 1, i + 4)]
+        const turnCrossY = prevT.z * nextT.x - prevT.x * nextT.z
+        let innerCurbSide: CurbSide = 'none'
+        if (turnCrossY > 0.045) {
+          innerCurbSide = 'left'
+        } else if (turnCrossY < -0.045) {
+          innerCurbSide = 'right'
+        }
+
+        tempSamples.push({
+          sectionId: secIdx,
+          position: spacedPoints[i],
+          tangent,
+          right,
+          width,
+          distance: cumulativeDist + secDistances[i],
+          innerCurbSide,
+          distToSectionEnd: secTotal - secDistances[i],
+          endsWithJumpRamp: Boolean(sec.endsWithJumpRamp),
+        })
+      }
+
+      cumulativeDist += secTotal
+    }
+
+    this.totalLength = cumulativeDist
+    this.samples = tempSamples.map((ts, idx) => {
+      const progress = this.totalLength > 0 ? ts.distance / this.totalLength : 0
+      const isJumpRamp = ts.endsWithJumpRamp && ts.distToSectionEnd <= JUMP_RAMP_LENGTH
+      const isOpenRampEdge = ts.endsWithJumpRamp && ts.distToSectionEnd <= OPEN_RAMP_WALL_LENGTH
+      const noOuter = inRanges(progress, definition.noOuterRailRanges)
+      const hasLeftWall = !isOpenRampEdge && !(noOuter && ts.innerCurbSide !== 'left')
+      const hasRightWall = !isOpenRampEdge && !(noOuter && ts.innerCurbSide !== 'right')
+      const surface = resolveSurfaceAtRatio(progress, definition)
+
+      return {
+        index: idx,
+        sectionId: ts.sectionId,
+        surface,
+        position: ts.position,
+        tangent: ts.tangent,
+        right: ts.right,
+        width: ts.width,
+        distance: ts.distance,
+        progress,
+        hasLeftWall,
+        hasRightWall,
+        innerCurbSide: ts.innerCurbSide,
+        isBoostPad: inRanges(progress, definition.boostPads),
+        isJumpRamp,
+      }
+    })
+
+    this.checkpointSampleIndices = definition.checkpointRatios.map((ratio) => {
+      let bestIdx = 0
+      let bestDiff = Number.POSITIVE_INFINITY
+      for (let i = 0; i < this.samples.length; i++) {
+        const d = Math.abs(this.samples[i].progress - ratio)
+        if (d < bestDiff) {
+          bestDiff = d
+          bestIdx = i
+        }
+      }
+      return bestIdx
+    })
+  }
+
+  private sampleWidth(progress: number, cpWidths: number[]): number {
+    if (cpWidths.length <= 1) {
+      return cpWidths[0] ?? this.definition.defaultWidth
+    }
+    const scaled = Math.max(0, Math.min(1, progress)) * (cpWidths.length - 1)
+    const idx = Math.floor(scaled)
+    const nextIdx = Math.min(cpWidths.length - 1, idx + 1)
+    const frac = smoothstep(scaled - idx)
+    return cpWidths[idx] + (cpWidths[nextIdx] - cpWidths[idx]) * frac
+  }
+
+  public getSpawnSample(): TrackSample {
+    return this.samples[Math.min(4, this.samples.length - 1)]
+  }
+
+  public getCheckpointSample(checkpointIndex: number): TrackSample {
+    const clamped = Math.max(
+      0,
+      Math.min(this.checkpointSampleIndices.length - 1, checkpointIndex),
+    )
+    const sampleIdx = this.checkpointSampleIndices[clamped]
+    return this.samples[sampleIdx]
+  }
+
+  public getSampleByProgress(ratio: number): TrackSample {
+    const target = Math.max(0, Math.min(1, ratio))
+    let bestIdx = 0
+    let bestDiff = Number.POSITIVE_INFINITY
+    for (let i = 0; i < this.samples.length; i++) {
+      const d = Math.abs(this.samples[i].progress - target)
+      if (d < bestDiff) {
+        bestDiff = d
+        bestIdx = i
+      }
+    }
+    return this.samples[bestIdx]
+  }
+
+  public queryTrack(x: number, z: number, hintIndex = -1): TrackQueryResult {
+    const lastSeg = this.samples.length - 2
+    let startIdx = 0
+    let endIdx = lastSeg
+
+    if (hintIndex >= 0 && hintIndex <= lastSeg) {
+      startIdx = Math.max(0, hintIndex - 38)
+      endIdx = Math.min(lastSeg, hintIndex + 38)
+    }
+
+    let best = this.findBestSegment(x, z, startIdx, endIdx)
+
+    const maxLocalDist = best.width * 0.5 + 14
+    if (hintIndex >= 0 && best.distSq > maxLocalDist * maxLocalDist) {
+      best = this.findBestSegment(x, z, 0, lastSeg)
+    }
+
+    return {
+      sampleIndex: best.sampleIndex,
+      sectionId: best.sectionId,
+      surface: best.surface,
+      roadY: best.roadY,
+      signedLateralOffset: best.signedLateralOffset,
+      progress: best.progress,
+      width: best.width,
+      isOnBoostPad: best.isOnBoostPad,
+      isOnJumpRamp: best.isOnJumpRamp,
+      isOverWaterGap: best.isOverWaterGap,
+      hasLeftRail: best.hasLeftRail,
+      hasRightRail: best.hasRightRail,
+      isBeyondTrackEnds: best.isBeyondTrackEnds,
+      tangent: best.tangent,
+      right: best.right,
+      closestPoint: best.closestPoint,
+    }
+  }
+
+  public static isWithinOverhang(signedLateralOffset: number, width: number): boolean {
+    return Math.abs(signedLateralOffset) <= width * 0.5 + OVERHANG_FORGIVENESS
+  }
+
+  private findBestSegment(
+    x: number,
+    z: number,
+    startIdx: number,
+    endIdx: number,
+  ): TrackQueryResult & { distSq: number } {
+    let bestIdx = -1
+    let bestSegT = 0
+    let bestDistSq = Number.POSITIVE_INFINITY
+    let bestClosestX = 0
+    let bestClosestZ = 0
+
+    for (let i = startIdx; i <= endIdx; i++) {
+      const s0 = this.samples[i]
+      const s1 = this.samples[i + 1]
+      if (s0.sectionId !== s1.sectionId) continue
+
+      const a = s0.position
+      const b = s1.position
+      const dx = b.x - a.x
+      const dz = b.z - a.z
+      const segLenSq = dx * dx + dz * dz
+      let segT = 0
+      if (segLenSq > 1e-6) {
+        segT = ((x - a.x) * dx + (z - a.z) * dz) / segLenSq
+        if (segT < 0) segT = 0
+        else if (segT > 1) segT = 1
+      }
+      const cx = a.x + dx * segT
+      const cz = a.z + dz * segT
+      const ox = x - cx
+      const oz = z - cz
+      const distSq = ox * ox + oz * oz
+
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq
+        bestIdx = i
+        bestSegT = segT
+        bestClosestX = cx
+        bestClosestZ = cz
+      }
+    }
+
+    if (bestIdx < 0) {
+      return this.findBestSegment(x, z, 0, this.samples.length - 2)
+    }
+
+    const s0 = this.samples[bestIdx]
+    const s1 = this.samples[bestIdx + 1]
+    const roadY = s0.position.y + (s1.position.y - s0.position.y) * bestSegT
+    const width = s0.width + (s1.width - s0.width) * bestSegT
+    const distance = s0.distance + (s1.distance - s0.distance) * bestSegT
+    const progress = this.totalLength > 0 ? distance / this.totalLength : 0
+
+    const tangent = new THREE.Vector3()
+      .copy(s0.tangent)
+      .lerp(s1.tangent, bestSegT)
+      .normalize()
+    const right = new THREE.Vector3().crossVectors(tangent, WORLD_UP).normalize()
+
+    const signedLateralOffset =
+      (x - bestClosestX) * right.x + (z - bestClosestZ) * right.z
+
+    const activeSample = bestSegT > 0.5 ? s1 : s0
+    const isOnBoostPad =
+      activeSample.isBoostPad && Math.abs(signedLateralOffset) <= width * 0.34
+    const isOnJumpRamp = activeSample.isJumpRamp
+
+    let isOverWaterGap = false
+    let isBeyondTrackEnds = false
+
+    const isSectionStart =
+      bestIdx === 0 || this.samples[bestIdx - 1].sectionId !== s0.sectionId
+    const isSectionEnd =
+      bestIdx + 1 === this.samples.length - 1 ||
+      this.samples[bestIdx + 2].sectionId !== s1.sectionId
+
+    if (isSectionEnd && bestSegT >= 1 - 1e-4) {
+      const forwardPast =
+        (x - s1.position.x) * s1.tangent.x + (z - s1.position.z) * s1.tangent.z
+      if (forwardPast > 0.45) {
+        if (bestIdx + 1 < this.samples.length - 1) {
+          isOverWaterGap = true
+        } else {
+          isBeyondTrackEnds = true
+        }
+      }
+    } else if (isSectionStart && bestSegT <= 1e-4) {
+      const backwardPast =
+        (x - s0.position.x) * s0.tangent.x + (z - s0.position.z) * s0.tangent.z
+      if (backwardPast < -0.45) {
+        if (bestIdx > 0) {
+          isOverWaterGap = true
+        } else {
+          isBeyondTrackEnds = true
+        }
+      }
+    }
+
+    return {
+      sampleIndex: bestSegT > 0.5 ? bestIdx + 1 : bestIdx,
+      sectionId: s0.sectionId,
+      surface: activeSample.surface,
+      roadY,
+      signedLateralOffset,
+      progress,
+      width,
+      isOnBoostPad,
+      isOnJumpRamp,
+      isOverWaterGap,
+      hasLeftRail: activeSample.hasLeftWall,
+      hasRightRail: activeSample.hasRightWall,
+      isBeyondTrackEnds,
+      tangent,
+      right,
+      closestPoint: new THREE.Vector3(bestClosestX, roadY, bestClosestZ),
+      distSq: bestDistSq,
+    }
+  }
+}

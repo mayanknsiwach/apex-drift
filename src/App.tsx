@@ -1,0 +1,830 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ChallengeModal } from './components/ChallengeModal'
+import { FinishOverlay } from './components/FinishOverlay'
+import { GarageModal } from './components/GarageModal'
+import { HUD } from './components/HUD'
+import { MainMenu } from './components/MainMenu'
+import { MobileControls } from './components/MobileControls'
+import { MultiplayerLobby } from './components/MultiplayerLobby'
+import { MultiplayerPodium } from './components/MultiplayerPodium'
+import { PauseModal } from './components/PauseModal'
+import { TrackSelect } from './components/TrackSelect'
+import { COASTAL_VIADUCT_TRACK, TRACKS } from './config/tracks'
+import { GameEngine } from './engine/GameEngine'
+import type { InputManager } from './engine/InputManager'
+import type {
+  CarId,
+  GhostRecording,
+  HandlingMode,
+  HudFeedbackEvent,
+  HudFeedbackTone,
+  HudTelemetry,
+  MedalTier,
+  SaveData,
+} from './types/game'
+import {
+  buildChallengeUrl,
+  decodeChallenge,
+  encodeChallenge,
+  extractChallengeFromHash,
+} from './utils/challengeCodec'
+import { buildRoomInviteUrl, extractRoomFromHash } from './utils/roomLink'
+import {
+  getBetterMedal,
+  getMedalBonus,
+  loadGhostRecording,
+  loadSaveData,
+  sanitizeRacerName,
+  writeSaveData,
+} from './utils/storage'
+
+type UiOverlay = 'NONE' | 'TRACKS' | 'GARAGE' | 'MULTIPLAYER'
+
+function getMultiplayerPlacementReward(rank: number | null): number {
+  switch (rank) {
+    case 1:
+      return 60
+    case 2:
+      return 40
+    case 3:
+      return 25
+    case 4:
+      return 15
+    default:
+      return 15
+  }
+}
+
+function detectTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false
+  return (
+    window.matchMedia('(pointer: coarse)').matches ||
+    navigator.maxTouchPoints > 0
+  )
+}
+
+export function App() {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const engineRef = useRef<GameEngine | null>(null)
+  const feedbackIdRef = useRef(0)
+  const feedbackTimersRef = useRef<number[]>([])
+  const lastFinishedRecordingRef = useRef<GhostRecording | null>(null)
+
+  const [saveData, setSaveData] = useState<SaveData>(loadSaveData)
+  const [activeTrackId, setActiveTrackId] = useState<string>(COASTAL_VIADUCT_TRACK.id)
+  const [uiOverlay, setUiOverlay] = useState<UiOverlay>('NONE')
+  const [previewCarId, setPreviewCarId] = useState<CarId>(saveData.selectedCarId)
+  const [incomingChallenge, setIncomingChallenge] = useState<GhostRecording | null>(null)
+  const [activeChallenge, setActiveChallenge] = useState<GhostRecording | null>(null)
+  const [shareToast, setShareToast] = useState<string | null>(null)
+  const [sharedChallengeUrl, setSharedChallengeUrl] = useState<string | null>(null)
+  const [sharedInviteUrl, setSharedInviteUrl] = useState<string | null>(null)
+  const [isCreatingRoom, setIsCreatingRoom] = useState(false)
+  const [isJoiningRoom, setIsJoiningRoom] = useState(false)
+  const [mpRewardCoins, setMpRewardCoins] = useState<number>(60)
+  const shareToastTimerRef = useRef<number | null>(null)
+
+  const [telemetry, setTelemetry] = useState<HudTelemetry>(() => ({
+    phase: 'TITLE',
+    trackId: COASTAL_VIADUCT_TRACK.id,
+    trackName: COASTAL_VIADUCT_TRACK.name,
+    activeSurface: COASTAL_VIADUCT_TRACK.primarySurface,
+    handlingMode: saveData.handlingMode,
+    selectedCarId: saveData.selectedCarId,
+    elapsedTime: 0,
+    finishTime: null,
+    speedKmh: 0,
+    boostCharge: 0,
+    isBoosting: false,
+    isDrifting: false,
+    driftCombo: 0,
+    progress: 0,
+    isRespawning: false,
+    conesHit: 0,
+    totalCones: COASTAL_VIADUCT_TRACK.cones.length,
+    coinsCollected: 0,
+    totalCoinsInTrack: COASTAL_VIADUCT_TRACK.coins.length,
+    medalTimes: COASTAL_VIADUCT_TRACK.medalTimes,
+    isMuted: false,
+    audioState: 'uninitialized',
+    isPaused: false,
+    multiplayerMenuOpen: false,
+    ghostEnabled: saveData.ghostEnabled,
+    hasActiveGhost: false,
+    splitDelta: null,
+    multiplayer: null,
+  }))
+
+  const [finishResult, setFinishResult] = useState<{
+    medal: MedalTier
+    isNewBest: boolean
+    unlockedNextTrackId: string | null
+    hasShareableGhost: boolean
+  }>({ medal: 'NONE', isNewBest: false, unlockedNextTrackId: null, hasShareableGhost: false })
+
+  const [feedbacks, setFeedbacks] = useState<HudFeedbackEvent[]>([])
+  const [isTouchDevice] = useState<boolean>(detectTouchDevice)
+  const [showTouchArrows, setShowTouchArrows] = useState<boolean>(false)
+  const [inputManager, setInputManager] = useState<InputManager | null>(null)
+
+  const showShareToast = useCallback((msg: string) => {
+    setShareToast(msg)
+    if (shareToastTimerRef.current !== null) {
+      window.clearTimeout(shareToastTimerRef.current)
+    }
+    shareToastTimerRef.current = window.setTimeout(() => {
+      setShareToast(null)
+      shareToastTimerRef.current = null
+    }, 2600)
+  }, [])
+
+  const pushFeedback = useCallback((label: string, tone: HudFeedbackTone) => {
+    const id = ++feedbackIdRef.current
+    setFeedbacks((prev) => [...prev.slice(-2), { id, label, tone }])
+    const timer = window.setTimeout(() => {
+      setFeedbacks((prev) => prev.filter((item) => item.id !== id))
+      feedbackTimersRef.current = feedbackTimersRef.current.filter(
+        (t) => t !== timer,
+      )
+    }, 750)
+    feedbackTimersRef.current.push(timer)
+  }, [])
+
+  const handleRaceFinished = useCallback(
+    (info: {
+      trackId: string
+      finishTime: number
+      medal: MedalTier
+      coinsCollected: number
+      recording: GhostRecording
+      savedNewPbGhost: boolean
+      multiplayerRank: number | null
+    }) => {
+      lastFinishedRecordingRef.current = info.recording
+      setSaveData((prev) => {
+        const prevBest = prev.bestTimes[info.trackId]
+        const isNewBest = prevBest === undefined || info.finishTime < prevBest
+        const nextBestTime = isNewBest ? info.finishTime : prevBest
+        const nextMedal = getBetterMedal(prev.bestMedals[info.trackId], info.medal)
+
+        const reward =
+          info.multiplayerRank !== null
+            ? getMultiplayerPlacementReward(info.multiplayerRank)
+            : info.coinsCollected + getMedalBonus(info.medal)
+
+        if (info.multiplayerRank !== null) {
+          setMpRewardCoins(reward)
+        }
+
+        const unlockedSet = new Set(prev.unlockedTrackIds)
+        let unlockedNextTrackId: string | null = null
+        if (info.multiplayerRank === null) {
+          for (const t of TRACKS) {
+            if (t.unlocksAfterTrackId === info.trackId && !unlockedSet.has(t.id)) {
+              unlockedSet.add(t.id)
+              unlockedNextTrackId = t.id
+            }
+          }
+        }
+
+        const nextSave: SaveData = {
+          ...prev,
+          totalCoins: prev.totalCoins + reward,
+          bestTimes: { ...prev.bestTimes, [info.trackId]: nextBestTime },
+          bestMedals: { ...prev.bestMedals, [info.trackId]: nextMedal },
+          unlockedTrackIds: Array.from(unlockedSet),
+        }
+        writeSaveData(nextSave)
+        setFinishResult({
+          medal: info.medal,
+          isNewBest,
+          unlockedNextTrackId,
+          hasShareableGhost: info.recording.frames.length >= 2,
+        })
+        return nextSave
+      })
+    },
+    [],
+  )
+
+  useEffect(() => {
+    const container = containerRef.current
+    if (!container) return
+
+    const initialSave = loadSaveData()
+    const engine = new GameEngine(
+      container,
+      {
+        onTelemetry: (next) => {
+          setTelemetry(next)
+        },
+        onFeedback: (label, tone) => {
+          pushFeedback(label, tone)
+        },
+        onRaceFinished: handleRaceFinished,
+      },
+      COASTAL_VIADUCT_TRACK.id,
+      initialSave.selectedCarId,
+      initialSave.handlingMode,
+      initialSave.racerName,
+      initialSave.ghostEnabled,
+    )
+    engineRef.current = engine
+    setInputManager(engine.inputManager)
+
+    const initialRoomCode = extractRoomFromHash(window.location.hash)
+    if (initialRoomCode) {
+      setUiOverlay('MULTIPLAYER')
+      setIsJoiningRoom(true)
+      void engine.joinMultiplayerRoom(initialRoomCode).finally(() => {
+        setIsJoiningRoom(false)
+      })
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${window.location.search}`,
+      )
+    }
+
+    return () => {
+      setInputManager(null)
+      engineRef.current = null
+      engine.dispose()
+      for (const t of feedbackTimersRef.current) {
+        window.clearTimeout(t)
+      }
+      feedbackTimersRef.current = []
+      if (shareToastTimerRef.current !== null) {
+        window.clearTimeout(shareToastTimerRef.current)
+      }
+    }
+  }, [pushFeedback, handleRaceFinished])
+
+  // Parse incoming #challenge=... or #room=... links on load & hashchange
+  useEffect(() => {
+    let active = true
+    const parseHash = async () => {
+      const roomCode = extractRoomFromHash(window.location.hash)
+      if (roomCode && engineRef.current) {
+        setIncomingChallenge(null)
+        setSharedInviteUrl(null)
+        setUiOverlay('MULTIPLAYER')
+        setIsJoiningRoom(true)
+        await engineRef.current.joinMultiplayerRoom(roomCode)
+        if (active) {
+          setIsJoiningRoom(false)
+        }
+        window.history.replaceState(
+          null,
+          '',
+          `${window.location.pathname}${window.location.search}`,
+        )
+        return
+      }
+
+      const token = extractChallengeFromHash(window.location.hash)
+      if (!token) return
+      const decoded = await decodeChallenge(token)
+      if (active && decoded) {
+        setIncomingChallenge(decoded)
+      }
+    }
+    void parseHash()
+    const onHashChange = () => {
+      void parseHash()
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => {
+      active = false
+      window.removeEventListener('hashchange', onHashChange)
+    }
+  }, [])
+
+  const handlePlay = useCallback(() => {
+    setSharedChallengeUrl(null)
+    setActiveChallenge(null)
+    engineRef.current?.setChallengeGhost(null)
+    setUiOverlay('NONE')
+    setFeedbacks([])
+    engineRef.current?.startRace(activeTrackId)
+  }, [activeTrackId])
+
+  const handleSelectAndPlayTrack = useCallback((trackId: string) => {
+    setSharedChallengeUrl(null)
+    setActiveChallenge(null)
+    engineRef.current?.setChallengeGhost(null)
+    setActiveTrackId(trackId)
+    setUiOverlay('NONE')
+    setFeedbacks([])
+    engineRef.current?.startRace(trackId)
+  }, [])
+
+  const handleAcceptChallenge = useCallback(() => {
+    if (!incomingChallenge) return
+    const challenge = incomingChallenge
+    setIncomingChallenge(null)
+    setActiveChallenge(challenge)
+    setActiveTrackId(challenge.trackId)
+    setUiOverlay('NONE')
+    setFeedbacks([])
+    engineRef.current?.setChallengeGhost(challenge)
+    engineRef.current?.startRace(challenge.trackId)
+    if (window.location.hash.startsWith('#challenge=')) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+    }
+  }, [incomingChallenge])
+
+  const handleDismissChallenge = useCallback(() => {
+    setIncomingChallenge(null)
+    if (window.location.hash.startsWith('#challenge=')) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+    }
+  }, [])
+
+  const shareRecording = useCallback(
+    async (recording: GhostRecording) => {
+      try {
+        const encoded = await encodeChallenge(recording)
+        const url = buildChallengeUrl(encoded)
+        setSharedChallengeUrl(url)
+        const shareText = `Beat my ${recording.trackId.replace(/-/g, ' ').toUpperCase()} ghost in APEX DRIFT!`
+
+        if (navigator.share && isTouchDevice) {
+          try {
+            await navigator.share({
+              title: 'APEX DRIFT Challenge',
+              text: shareText,
+              url,
+            })
+            showShareToast('CHALLENGE SHARED!')
+            return
+          } catch {
+            // Fall through to clipboard copy if user cancelled native sheet
+          }
+        }
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          try {
+            await navigator.clipboard.writeText(url)
+            showShareToast('LINK COPIED! SEND TO A FRIEND')
+            return
+          } catch {
+            // Clipboard permission denied in sandboxed contexts; fall through to execCommand/input
+          }
+        }
+
+        // Legacy execCommand copy fallback + visible link pill
+        const ta = document.createElement('textarea')
+        ta.value = url
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        let copied = false
+        try {
+          copied = document.execCommand('copy')
+        } catch {
+          copied = false
+        }
+        document.body.removeChild(ta)
+        showShareToast(
+          copied ? 'LINK COPIED! SEND TO A FRIEND' : 'CHALLENGE LINK READY!',
+        )
+      } catch {
+        showShareToast('COULD NOT GENERATE LINK')
+      }
+    },
+    [isTouchDevice, showShareToast],
+  )
+
+  const handleShareFinishChallenge = useCallback(() => {
+    const rec =
+      lastFinishedRecordingRef.current ?? loadGhostRecording(telemetry.trackId)
+    if (rec) {
+      void shareRecording(rec)
+    }
+  }, [shareRecording, telemetry.trackId])
+
+  const handleShareTrackChallenge = useCallback(
+    (trackId: string) => {
+      const rec = loadGhostRecording(trackId)
+      if (rec) {
+        void shareRecording(rec)
+      }
+    },
+    [shareRecording],
+  )
+
+  const handleNextTrack = useCallback((nextTrackId: string) => {
+    setActiveChallenge(null)
+    engineRef.current?.setChallengeGhost(null)
+    setSaveData((prev) => {
+      const unlockedSet = new Set(prev.unlockedTrackIds)
+      unlockedSet.add(nextTrackId)
+      const nextSave: SaveData = {
+        ...prev,
+        unlockedTrackIds: Array.from(unlockedSet),
+      }
+      writeSaveData(nextSave)
+      return nextSave
+    })
+    setActiveTrackId(nextTrackId)
+    setUiOverlay('NONE')
+    setFeedbacks([])
+    engineRef.current?.startRace(nextTrackId)
+  }, [])
+
+  const handleRestart = useCallback(() => {
+    setSharedChallengeUrl(null)
+    setFeedbacks([])
+    engineRef.current?.restartRace()
+  }, [])
+
+  const handleBackToMenu = useCallback(() => {
+    setSharedChallengeUrl(null)
+    setActiveChallenge(null)
+    engineRef.current?.setChallengeGhost(null)
+    setUiOverlay('NONE')
+    setFeedbacks([])
+    engineRef.current?.setCar(saveData.selectedCarId)
+    engineRef.current?.enterTitleScreen()
+  }, [saveData.selectedCarId])
+
+  const handleOpenTracks = useCallback(() => {
+    setSharedChallengeUrl(null)
+    setUiOverlay('TRACKS')
+  }, [])
+
+  const handleOpenMultiplayer = useCallback(() => {
+    setSharedChallengeUrl(null)
+    setSharedInviteUrl(null)
+    engineRef.current?.clearMultiplayerError()
+    setUiOverlay('MULTIPLAYER')
+  }, [])
+
+  const handleCreateRoom = useCallback(async () => {
+    if (!engineRef.current) return
+    setSharedInviteUrl(null)
+    setIsCreatingRoom(true)
+    try {
+      await engineRef.current.createMultiplayerRoom()
+    } finally {
+      setIsCreatingRoom(false)
+    }
+  }, [])
+
+  const handleJoinRoom = useCallback(async (code: string) => {
+    if (!engineRef.current) return
+    setSharedInviteUrl(null)
+    setIsJoiningRoom(true)
+    try {
+      await engineRef.current.joinMultiplayerRoom(code)
+    } finally {
+      setIsJoiningRoom(false)
+    }
+  }, [])
+
+  const handleLeaveMultiplayerRoom = useCallback(async () => {
+    setSharedInviteUrl(null)
+    setUiOverlay('NONE')
+    setFeedbacks([])
+    await engineRef.current?.leaveMultiplayerRoom()
+    engineRef.current?.enterTitleScreen()
+  }, [])
+
+  const handleCopyRoomInvite = useCallback(
+    async (roomCode: string) => {
+      const url = buildRoomInviteUrl(roomCode)
+      setSharedInviteUrl(url)
+      if (navigator.share && isTouchDevice) {
+        try {
+          await navigator.share({
+            title: `APEX DRIFT Room ${roomCode}`,
+            text: `Join my APEX DRIFT live race! Room: ${roomCode}`,
+            url,
+          })
+          showShareToast('INVITE LINK SHARED!')
+          return
+        } catch {
+          // Fall through to clipboard copy
+        }
+      }
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        try {
+          await navigator.clipboard.writeText(url)
+          showShareToast('INVITE LINK COPIED!')
+          return
+        } catch {
+          // Fall through to execCommand fallback
+        }
+      }
+
+      const ta = document.createElement('textarea')
+      ta.value = url
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      let copied = false
+      try {
+        copied = document.execCommand('copy')
+      } catch {
+        copied = false
+      }
+      document.body.removeChild(ta)
+      showShareToast(copied ? 'INVITE LINK COPIED!' : 'INVITE LINK READY!')
+    },
+    [isTouchDevice, showShareToast],
+  )
+
+  const handleSelectMultiplayerTrack = useCallback((trackId: string) => {
+    setActiveTrackId(trackId)
+    engineRef.current?.setMultiplayerTrack(trackId)
+  }, [])
+
+  const handleStartMultiplayerRace = useCallback(() => {
+    setSharedInviteUrl(null)
+    setFeedbacks([])
+    engineRef.current?.startMultiplayerRace()
+  }, [])
+
+  const handleBackToLobby = useCallback(() => {
+    setFeedbacks([])
+    setUiOverlay('MULTIPLAYER')
+    engineRef.current?.returnMultiplayerToLobby()
+  }, [])
+
+  const handleOpenGarage = useCallback(() => {
+    setPreviewCarId(saveData.selectedCarId)
+    setUiOverlay('GARAGE')
+    engineRef.current?.enterGarage()
+  }, [saveData.selectedCarId])
+
+  const handleCloseGarage = useCallback(() => {
+    setUiOverlay('NONE')
+    engineRef.current?.setCar(saveData.selectedCarId)
+    engineRef.current?.enterTitleScreen()
+  }, [saveData.selectedCarId])
+
+  const handlePreviewCar = useCallback((carId: CarId) => {
+    setPreviewCarId(carId)
+    engineRef.current?.setCar(carId)
+  }, [])
+
+  const handleEquipCar = useCallback((carId: CarId) => {
+    setSaveData((prev) => {
+      const next: SaveData = { ...prev, selectedCarId: carId }
+      writeSaveData(next)
+      return next
+    })
+    engineRef.current?.setCar(carId)
+  }, [])
+
+  const handleUnlockCar = useCallback((carId: CarId, cost: number) => {
+    setSaveData((prev) => {
+      if (prev.totalCoins < cost || prev.unlockedCarIds.includes(carId)) {
+        return prev
+      }
+      const next: SaveData = {
+        ...prev,
+        totalCoins: prev.totalCoins - cost,
+        unlockedCarIds: [...prev.unlockedCarIds, carId],
+        selectedCarId: carId,
+      }
+      writeSaveData(next)
+      return next
+    })
+    engineRef.current?.setCar(carId)
+  }, [])
+
+  const handleUnlockTrack = useCallback((trackId: string, cost: number) => {
+    setSaveData((prev) => {
+      if (prev.totalCoins < cost || prev.unlockedTrackIds.includes(trackId)) {
+        return prev
+      }
+      const next: SaveData = {
+        ...prev,
+        totalCoins: prev.totalCoins - cost,
+        unlockedTrackIds: [...prev.unlockedTrackIds, trackId],
+      }
+      writeSaveData(next)
+      return next
+    })
+  }, [])
+
+  const handleSelectMode = useCallback((mode: HandlingMode) => {
+    setSaveData((prev) => {
+      const next: SaveData = { ...prev, handlingMode: mode }
+      writeSaveData(next)
+      return next
+    })
+    engineRef.current?.setHandlingMode(mode)
+  }, [])
+
+  const handleChangeRacerName = useCallback((raw: string) => {
+    const clean = raw.toUpperCase().replace(/[^A-Z0-9 _-]/g, '').slice(0, 12)
+    const persisted = sanitizeRacerName(clean)
+    setSaveData((prev) => {
+      const next: SaveData = { ...prev, racerName: clean }
+      writeSaveData({ ...next, racerName: persisted })
+      return next
+    })
+    engineRef.current?.setRacerName(persisted)
+  }, [])
+
+  const handleToggleGhost = useCallback(() => {
+    setSaveData((prev) => {
+      const nextEnabled = !prev.ghostEnabled
+      const next: SaveData = { ...prev, ghostEnabled: nextEnabled }
+      writeSaveData(next)
+      engineRef.current?.setGhostEnabled(nextEnabled)
+      return next
+    })
+  }, [])
+
+  const handlePause = useCallback(() => {
+    engineRef.current?.setPaused(true)
+  }, [])
+
+  const handleResume = useCallback(() => {
+    engineRef.current?.setPaused(false)
+  }, [])
+
+  const handleToggleMute = useCallback(() => {
+    engineRef.current?.toggleMute()
+  }, [])
+
+  const handleToggleTouchArrows = useCallback(() => {
+    setShowTouchArrows((prev) => !prev)
+  }, [])
+
+  const isMultiplayerActive = Boolean(telemetry.multiplayer?.roomCode)
+
+  const showMobileControls =
+    Boolean(inputManager) &&
+    telemetry.phase === 'RACING' &&
+    !telemetry.isPaused &&
+    !telemetry.multiplayerMenuOpen &&
+    !telemetry.multiplayer?.countdownLocked &&
+    (isTouchDevice || showTouchArrows)
+
+  return (
+    <div className="game-shell">
+      <div ref={containerRef} className="game-canvas-host" />
+
+      {shareToast && (
+        <div className="share-toast" role="status">
+          {shareToast}
+        </div>
+      )}
+
+      {telemetry.phase === 'RACING' && (
+        <HUD
+          telemetry={telemetry}
+          feedbacks={feedbacks}
+          hasTouchControls={isTouchDevice || showTouchArrows}
+          showTouchArrows={showTouchArrows}
+          onRestart={handleRestart}
+          onPause={handlePause}
+          onToggleMute={handleToggleMute}
+          onToggleTouchArrows={handleToggleTouchArrows}
+        />
+      )}
+
+      {showMobileControls && inputManager && (
+        <MobileControls
+          inputManager={inputManager}
+          boostCharge={telemetry.boostCharge}
+          isBoosting={telemetry.isBoosting}
+          handlingMode={telemetry.handlingMode}
+          showArrows={showTouchArrows}
+        />
+      )}
+
+      {(telemetry.phase === 'RACING' &&
+        (telemetry.isPaused || telemetry.multiplayerMenuOpen)) && (
+        <PauseModal
+          trackName={telemetry.trackName}
+          ghostEnabled={telemetry.ghostEnabled}
+          hasActiveGhost={telemetry.hasActiveGhost}
+          handlingMode={telemetry.handlingMode}
+          isMuted={telemetry.isMuted}
+          isMultiplayer={isMultiplayerActive}
+          onResume={handleResume}
+          onRestart={handleRestart}
+          onToggleGhost={handleToggleGhost}
+          onSelectMode={handleSelectMode}
+          onToggleMute={handleToggleMute}
+          onMainMenu={isMultiplayerActive ? handleLeaveMultiplayerRoom : handleBackToMenu}
+        />
+      )}
+
+      {telemetry.phase === 'TITLE' &&
+        uiOverlay === 'NONE' &&
+        !incomingChallenge &&
+        !isMultiplayerActive && (
+          <MainMenu
+            activeTrackId={activeTrackId}
+            selectedCarId={saveData.selectedCarId}
+            handlingMode={saveData.handlingMode}
+            racerName={saveData.racerName}
+            totalCoins={saveData.totalCoins}
+            isMuted={telemetry.isMuted}
+            onPlay={handlePlay}
+            onOpenTracks={handleOpenTracks}
+            onOpenGarage={handleOpenGarage}
+            onOpenMultiplayer={handleOpenMultiplayer}
+            onSelectMode={handleSelectMode}
+            onChangeRacerName={handleChangeRacerName}
+            onToggleMute={handleToggleMute}
+          />
+        )}
+
+      {telemetry.phase === 'TITLE' &&
+        (uiOverlay === 'MULTIPLAYER' || isMultiplayerActive) &&
+        telemetry.multiplayer && (
+          <MultiplayerLobby
+            mp={telemetry.multiplayer}
+            racerName={saveData.racerName}
+            isCreating={isCreatingRoom}
+            isJoining={isJoiningRoom}
+            sharedInviteUrl={sharedInviteUrl}
+            onChangeRacerName={handleChangeRacerName}
+            onCreateRoom={handleCreateRoom}
+            onJoinRoom={handleJoinRoom}
+            onCopyInvite={handleCopyRoomInvite}
+            onSelectTrack={handleSelectMultiplayerTrack}
+            onStartRace={handleStartMultiplayerRace}
+            onLeaveRoom={handleLeaveMultiplayerRoom}
+            onBackToMenu={handleBackToMenu}
+          />
+        )}
+
+      {uiOverlay === 'TRACKS' && (
+        <TrackSelect
+          activeTrackId={activeTrackId}
+          saveData={saveData}
+          sharedChallengeUrl={sharedChallengeUrl}
+          onSelectAndPlay={handleSelectAndPlayTrack}
+          onShareTrackChallenge={handleShareTrackChallenge}
+          onUnlockTrack={handleUnlockTrack}
+          onBack={() => {
+            setSharedChallengeUrl(null)
+            setUiOverlay('NONE')
+          }}
+        />
+      )}
+
+      {uiOverlay === 'GARAGE' && (
+        <GarageModal
+          previewCarId={previewCarId}
+          saveData={saveData}
+          onPreviewCar={handlePreviewCar}
+          onEquipCar={handleEquipCar}
+          onUnlockCar={handleUnlockCar}
+          onBack={handleCloseGarage}
+        />
+      )}
+
+      {telemetry.phase === 'FINISHED' && !isMultiplayerActive && (
+        <FinishOverlay
+          telemetry={telemetry}
+          medal={finishResult.medal}
+          isNewBest={finishResult.isNewBest}
+          unlockedNextTrackId={finishResult.unlockedNextTrackId}
+          activeChallenge={activeChallenge}
+          hasShareableGhost={finishResult.hasShareableGhost}
+          sharedChallengeUrl={sharedChallengeUrl}
+          onShareChallenge={handleShareFinishChallenge}
+          onNextTrack={handleNextTrack}
+          onRestart={handleRestart}
+          onMenu={handleBackToMenu}
+        />
+      )}
+
+      {telemetry.phase === 'FINISHED' &&
+        isMultiplayerActive &&
+        telemetry.multiplayer && (
+          <MultiplayerPodium
+            telemetry={telemetry}
+            mp={telemetry.multiplayer}
+            rewardCoins={mpRewardCoins}
+            onRematch={handleStartMultiplayerRace}
+            onBackToLobby={handleBackToLobby}
+            onLeaveRoom={handleLeaveMultiplayerRoom}
+          />
+        )}
+
+      {incomingChallenge && (
+        <ChallengeModal
+          challenge={incomingChallenge}
+          onAccept={handleAcceptChallenge}
+          onDismiss={handleDismissChallenge}
+        />
+      )}
+    </div>
+  )
+}
+
+export default App

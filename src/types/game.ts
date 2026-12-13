@@ -1,0 +1,365 @@
+import type * as THREE from 'three'
+
+export type HandlingMode = 'ARCADE' | 'PRO'
+
+export type SurfaceType = 'LIMESTONE' | 'DIRT' | 'ASPHALT' | 'ICE'
+
+export type TrackEnvironment = 'COASTAL' | 'CANYON' | 'HARBOR' | 'GLACIER' | 'MIXED'
+
+export type CarId = 'dune-hauler' | 'apex-hatch' | 'solstice-wedge' | 'ridge-runner'
+
+export type MedalTier = 'NONE' | 'BRONZE' | 'SILVER' | 'GOLD'
+
+export type RunPhase = 'TITLE' | 'GARAGE' | 'RACING' | 'FINISHED'
+
+export type RoomStatus = 'LOBBY' | 'COUNTDOWN' | 'RACING' | 'FINISHED'
+
+export interface PlayerLiveState {
+  x: number
+  y: number
+  z: number
+  yaw: number
+  roll: number
+  speed: number
+  progress: number
+  isDrifting: boolean
+  isBoosting: boolean
+  ts: number
+}
+
+export interface RoomPlayer {
+  id: string
+  name: string
+  carId: CarId
+  slot: number
+  colorHex: string
+  finished: boolean
+  finishTime: number | null
+  state?: PlayerLiveState
+}
+
+export interface RoomData {
+  hostId: string
+  trackId: string
+  status: RoomStatus
+  startAt: number
+  createdAt: number
+  players?: Record<string, Omit<RoomPlayer, 'id'>>
+}
+
+export interface MultiplayerStanding {
+  id: string
+  name: string
+  carId: CarId
+  slot: number
+  colorHex: string
+  finished: boolean
+  finishTime: number | null
+  progress: number
+  rank: number
+}
+
+export interface MultiplayerTelemetry {
+  isConfigured: boolean
+  connected: boolean
+  roomCode: string | null
+  localPlayerId: string
+  hostId: string | null
+  isHost: boolean
+  trackId: string
+  status: RoomStatus | null
+  countdownText: string | null
+  countdownLocked: boolean
+  standings: MultiplayerStanding[]
+  localRank: number
+  error: string | null
+}
+
+export type GhostKind = 'PB' | 'CHALLENGE' | 'RIVAL'
+
+/** [t, x, y, z, yaw, roll, progress] */
+export type GhostFrame = [number, number, number, number, number, number, number]
+
+export interface GhostRecording {
+  version: 1
+  trackId: string
+  carId: CarId
+  racerName: string
+  totalTime: number
+  frames: GhostFrame[]
+}
+
+export type SurfaceAudioType = SurfaceType
+
+export type HudFeedbackTone = 'amber' | 'sky' | 'emerald'
+
+export interface HudFeedbackEvent {
+  id: number
+  label: string
+  tone: HudFeedbackTone
+}
+
+export interface SurfaceProfile {
+  id: SurfaceType
+  name: string
+  gripMult: number
+  speedMult: number
+  boostChargeMult: number
+  roadColor: string
+  shoulderColor: string
+  wallColor: string
+  curbPrimaryColor: string
+  curbSecondaryColor: string
+  skidColor: string
+  skidOpacity: number
+  puffColor: string
+  badgeBg: string
+  badgeText: string
+}
+
+export interface CarStats {
+  speed: number
+  drift: number
+  boost: number
+}
+
+export interface CarModifiers {
+  speedMult: number
+  boostSpeedMult: number
+  turnMult: number
+  boostChargeMult: number
+  lowGripMitigation: number
+}
+
+export interface CarDefinition {
+  id: CarId
+  name: string
+  tagline: string
+  price: number
+  accentColor: string
+  stats: CarStats
+  modifiers: CarModifiers
+}
+
+export interface SaveData {
+  racerName: string
+  ghostEnabled: boolean
+  totalCoins: number
+  bestTimes: Record<string, number>
+  bestMedals: Record<string, MedalTier>
+  unlockedTrackIds: string[]
+  unlockedCarIds: CarId[]
+  selectedCarId: CarId
+  handlingMode: HandlingMode
+}
+
+export interface InputState {
+  /** +1 = steer left (+yaw), -1 = steer right (-yaw) */
+  steer: number
+  throttle: number
+  brake: number
+  drift: boolean
+  boost: boolean
+  aimTarget: { x: number; z: number } | null
+}
+
+export interface TrackControlPoint {
+  x: number
+  y: number
+  z: number
+  width?: number
+}
+
+export interface TrackRatioRange {
+  startRatio: number
+  endRatio: number
+}
+
+export interface TrackSurfaceOverride {
+  startRatio: number
+  endRatio: number
+  surface: SurfaceType
+}
+
+export interface ConePlacement {
+  ratio: number
+  lateralRatio: number
+}
+
+export interface CoinPlacement {
+  ratio: number
+  lateralRatio: number
+  yOffset?: number
+}
+
+export interface MedalTimes {
+  gold: number
+  silver: number
+  bronze: number
+}
+
+export interface TrackSectionDef {
+  controlPoints: ReadonlyArray<TrackControlPoint>
+  sampleCount: number
+  endsWithJumpRamp?: boolean
+}
+
+export interface TrackDefinition {
+  id: string
+  number: number
+  name: string
+  primarySurface: SurfaceType
+  isMixedSurface?: boolean
+  environment: TrackEnvironment
+  surfaceOverrides?: ReadonlyArray<TrackSurfaceOverride>
+  defaultWidth: number
+  sampleCount: number
+  sections: ReadonlyArray<TrackSectionDef>
+  controlPoints: ReadonlyArray<TrackControlPoint>
+  boostPads: ReadonlyArray<TrackRatioRange>
+  checkpointRatios: ReadonlyArray<number>
+  noOuterRailRanges: ReadonlyArray<TrackRatioRange>
+  cones: ReadonlyArray<ConePlacement>
+  coins: ReadonlyArray<CoinPlacement>
+  medalTimes: MedalTimes
+  unlockedByDefault?: boolean
+  unlocksAfterTrackId?: string
+  unlockCost: number
+  skyTop: string
+  skyHorizon: string
+  fogColor: string
+  groundColorA: string
+  groundColorB: string
+  isWaterGround: boolean
+}
+
+export type CurbSide = 'none' | 'left' | 'right'
+
+export interface TrackSample {
+  index: number
+  sectionId: number
+  surface: SurfaceType
+  position: THREE.Vector3
+  tangent: THREE.Vector3
+  right: THREE.Vector3
+  width: number
+  distance: number
+  progress: number
+  hasLeftWall: boolean
+  hasRightWall: boolean
+  innerCurbSide: CurbSide
+  isBoostPad: boolean
+  isJumpRamp: boolean
+}
+
+export interface TrackQueryResult {
+  sampleIndex: number
+  sectionId: number
+  surface: SurfaceType
+  roadY: number
+  signedLateralOffset: number
+  progress: number
+  width: number
+  isOnBoostPad: boolean
+  isOnJumpRamp: boolean
+  isOverWaterGap: boolean
+  hasLeftRail: boolean
+  hasRightRail: boolean
+  isBeyondTrackEnds: boolean
+  tangent: THREE.Vector3
+  right: THREE.Vector3
+  closestPoint: THREE.Vector3
+}
+
+export interface EngineEventCallbacks {
+  onBoostStart?: () => void
+  onConeHit?: (position: THREE.Vector3) => void
+  onCoinCollect?: (position: THREE.Vector3) => void
+  onWallScrape?: (position: THREE.Vector3, intensity: number) => void
+  onJumpLaunch?: (position: THREE.Vector3) => void
+  onLanding?: (position: THREE.Vector3, impactSpeed: number) => void
+  onWaterSplash?: (position: THREE.Vector3) => void
+  onDriftComboUp?: (level: number) => void
+  onFinish?: (medal: MedalTier, finishTime: number, trackId: string) => void
+}
+
+export interface CarState {
+  x: number
+  y: number
+  z: number
+  vx: number
+  vy: number
+  vz: number
+  moveYaw: number
+  travelAngle: number
+  visualDriftAngle: number
+  yaw: number
+  angularVel: number
+  landingBounceOffset: number
+  landingBouncePitch: number
+  roadPitch: number
+  tumblePitch: number
+  tumbleRoll: number
+  speed: number
+  forwardSpeed: number
+  lateralSpeed: number
+  slipAngleRad: number
+  frontWheelSteer: number
+  wheelSpin: number
+  bodyRoll: number
+  bodyPitch: number
+  isGrounded: boolean
+  isDrifting: boolean
+  isBoosting: boolean
+  isBraking: boolean
+  wasOnJumpRamp: boolean
+  activeSurface: SurfaceType
+  boostCharge: number
+  driftCombo: number
+  driftHoldTime: number
+  boostPadTimer: number
+  respawnTimer: number
+  lastCheckpointIndex: number
+  currentSampleIndex: number
+  currentTangentX: number
+  currentTangentZ: number
+  progress: number
+  elapsedTime: number
+  finished: boolean
+  finishTime: number | null
+  conesHit: number
+  totalCones: number
+  coinsCollected: number
+  totalCoinsInTrack: number
+}
+
+export interface HudTelemetry {
+  phase: RunPhase
+  trackId: string
+  trackName: string
+  activeSurface: SurfaceType
+  handlingMode: HandlingMode
+  selectedCarId: CarId
+  elapsedTime: number
+  finishTime: number | null
+  speedKmh: number
+  boostCharge: number
+  isBoosting: boolean
+  isDrifting: boolean
+  driftCombo: number
+  progress: number
+  isRespawning: boolean
+  conesHit: number
+  totalCones: number
+  coinsCollected: number
+  totalCoinsInTrack: number
+  medalTimes: MedalTimes
+  isMuted: boolean
+  audioState: 'uninitialized' | AudioContextState
+  isPaused: boolean
+  multiplayerMenuOpen: boolean
+  ghostEnabled: boolean
+  hasActiveGhost: boolean
+  splitDelta: number | null
+  multiplayer: MultiplayerTelemetry | null
+}
