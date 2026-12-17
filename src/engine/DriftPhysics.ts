@@ -65,6 +65,10 @@ export class DriftPhysics {
   private carDef: CarDefinition
   private carUpgrades: CarUpgradeLevels | undefined
   private isMultiplayer = false
+  private useProSpec = false
+  private endlessMode = false
+  private endlessPaceMult = 1.0
+  private keySteerSmoothed = 0
   private carMods: CarModifiers
   private handlingMode: HandlingMode = 'ARCADE'
   private isManualBoostActive = false
@@ -184,20 +188,44 @@ export class DriftPhysics {
       this.carDef.id,
       this.carUpgrades,
       this.isMultiplayer,
+      this.useProSpec,
     )
   }
 
   public setCarSpecs(
     upgrades: CarUpgradeLevels | undefined,
     isMultiplayer: boolean,
+    useProSpec = false,
   ): void {
     this.carUpgrades = upgrades
     this.isMultiplayer = isMultiplayer
+    this.useProSpec = useProSpec
     this.carMods = getEffectiveCarModifiers(
       this.carDef.id,
       this.carUpgrades,
       this.isMultiplayer,
+      this.useProSpec,
     )
+  }
+
+  public setEndlessMode(enabled: boolean): void {
+    this.endlessMode = enabled
+    this.endlessPaceMult = 1.0
+  }
+
+  public setEndlessPaceMult(mult: number): void {
+    this.endlessPaceMult = Math.max(1.0, Math.min(1.25, mult))
+  }
+
+  public forceFinishEndless(totalTime: number): void {
+    const s = this.state
+    if (s.finished) return
+    s.finished = true
+    s.finishTime = totalTime
+    s.isDrifting = false
+    s.isBoosting = false
+    this.isManualBoostActive = false
+    this.callbacks.onFinish?.('NONE', totalTime, this.spline.definition.id)
   }
 
   public setHandlingMode(mode: HandlingMode): void {
@@ -274,6 +302,7 @@ export class DriftPhysics {
     this.padHitCooldown = 0
     this.driftGraceTimer = 0
     this.landingBounceVel = 0
+    this.keySteerSmoothed = 0
   }
 
   public resetToGridSlot(slot: number, lateralOffsets: readonly number[]): void {
@@ -341,6 +370,7 @@ export class DriftPhysics {
     this.padHitCooldown = 0
     this.driftGraceTimer = 0
     this.landingBounceVel = 0
+    this.keySteerSmoothed = 0
   }
 
   private getEffectiveGripMult(surface: SurfaceType): number {
@@ -393,14 +423,32 @@ export class DriftPhysics {
     let steerInput = 0
     if (!s.finished) {
       if (Math.abs(input.steer) > 0.01) {
-        steerInput = clamp(input.steer, -1, 1)
+        this.keySteerSmoothed = lerp(
+          this.keySteerSmoothed,
+          clamp(input.steer, -1, 1),
+          Math.min(1, 9.0 * dt),
+        )
+        steerInput = this.keySteerSmoothed
       } else if (input.aimTarget !== null) {
+        this.keySteerSmoothed = 0
         const desiredYaw = Math.atan2(
           input.aimTarget.x - s.x,
           input.aimTarget.z - s.z,
         )
         const angleDiff = normalizeAngle(desiredYaw - s.moveYaw)
         steerInput = clamp(angleDiff * 2.4, -1, 1)
+      } else {
+        // Subtle automatic counter-steer stabilization on key release
+        const autoCounter =
+          s.isGrounded && Math.abs(s.visualDriftAngle) > 0.08
+            ? clamp(-s.visualDriftAngle * 0.55, -0.32, 0.32)
+            : 0
+        this.keySteerSmoothed = lerp(
+          this.keySteerSmoothed,
+          autoCounter,
+          Math.min(1, 10.5 * dt),
+        )
+        steerInput = this.keySteerSmoothed
       }
     }
 
@@ -408,8 +456,7 @@ export class DriftPhysics {
       s.boostPadTimer = Math.max(0, s.boostPadTimer - dt)
     }
 
-    const boostRequested =
-      input.boost || (input.drift && Math.abs(steerInput) < 0.35)
+    const boostRequested = input.boost || input.drift
 
     if (!s.finished && boostRequested && s.isGrounded) {
       if (!this.isManualBoostActive && s.boostCharge >= 20) {
@@ -461,25 +508,35 @@ export class DriftPhysics {
       const nRightX = -nCos
       const nRightZ = nSin
 
+      const paceMult = this.endlessMode ? this.endlessPaceMult : 1.0
       const maxTopSpeed = s.isBoosting
         ? BOOST_TOP_SPEED *
           activeSurface.speedMult *
           carMods.speedMult *
-          carMods.boostSpeedMult
-        : BASE_TOP_SPEED * activeSurface.speedMult * carMods.speedMult
+          carMods.boostSpeedMult *
+          paceMult
+        : BASE_TOP_SPEED * activeSurface.speedMult * carMods.speedMult * paceMult
       const accelRate =
-        (s.isBoosting ? BOOST_ACCEL : BASE_ACCEL) * carMods.accelMult
+        (s.isBoosting ? BOOST_ACCEL : BASE_ACCEL) * carMods.accelMult * paceMult
 
       if (effectiveThrottle > 0) {
         forwardSpeed += effectiveThrottle * accelRate * dt
       } else if (s.isBoosting) {
-        forwardSpeed += BOOST_ACCEL * dt
+        forwardSpeed += BOOST_ACCEL * carMods.accelMult * dt
       }
 
       if (effectiveBrake > 0) {
-        if (forwardSpeed > 0.5) {
+        if (this.handlingMode === 'ARCADE') {
+          // Drift-tightening brake in Arcade: carves tighter corners without dead-stopping
+          if (forwardSpeed > 13.5) {
+            forwardSpeed = Math.max(
+              13.5,
+              forwardSpeed - BRAKE_DECEL * 0.72 * effectiveBrake * dt,
+            )
+          }
+        } else if (forwardSpeed > 0.5) {
           forwardSpeed = Math.max(0, forwardSpeed - BRAKE_DECEL * effectiveBrake * dt)
-        } else if (this.handlingMode === 'PRO' || effectiveBrake > 0.5) {
+        } else {
           forwardSpeed = Math.max(
             REVERSE_MAX_SPEED,
             forwardSpeed - 20 * effectiveBrake * dt,
@@ -500,12 +557,19 @@ export class DriftPhysics {
       const icePatchMult = s.isOnIcePatch ? 0.85 : 1.0
       const steerMag = Math.abs(steerInput)
       const baseCornerGrip = lerp(GRIP_STRAIGHT, GRIP_TURNING, steerMag)
+      const brakeDriftLoose =
+        this.handlingMode === 'ARCADE' &&
+        effectiveBrake > 0.1 &&
+        Math.abs(steerInput) > 0.1
+          ? 0.78
+          : 1.0
       const lateralGrip =
         (input.drift ? Math.min(baseCornerGrip, GRIP_SPACE_DRIFT) : baseCornerGrip) *
         gripMult *
         activeSurface.lateralDampingMult *
         icePatchMult *
-        carMods.tireGripMult
+        carMods.tireGripMult *
+        brakeDriftLoose
 
       lateralSpeed *= Math.exp(-lateralGrip * dt)
 
@@ -594,7 +658,9 @@ export class DriftPhysics {
     s.currentTangentZ = query.tangent.z
     if (!query.isOverWaterGap) {
       s.activeSurface = query.surface
-      s.progress = Math.max(s.progress, query.progress)
+      s.progress = this.endlessMode
+        ? query.progress
+        : Math.max(s.progress, query.progress)
     }
 
     const railLimit = query.width * 0.5 - 1.2
@@ -704,7 +770,13 @@ export class DriftPhysics {
         s.lastCheckpointIndex++
       }
 
+      if (this.endlessMode && !s.finished && query.progress >= 0.975) {
+        this.wrapEndlessLoop(query.signedLateralOffset)
+        return
+      }
+
       if (
+        !this.endlessMode &&
         !s.finished &&
         query.progress >= 0.97 &&
         s.lastCheckpointIndex >= cpRatios.length - 1
@@ -770,6 +842,38 @@ export class DriftPhysics {
     s.frontWheelSteer = lerp(s.frontWheelSteer, targetFrontSteer, Math.min(1, 14 * dt))
 
     s.wheelSpin += (s.forwardSpeed * dt) / 0.44
+  }
+
+  private wrapEndlessLoop(lateralOffset: number): void {
+    const spawn = this.spline.getSpawnSample()
+    const s = this.state
+    const maxLat = spawn.width * 0.5 - 2.0
+    const clampedLat = clamp(lateralOffset, -maxLat, maxLat)
+    const spawnYaw = Math.atan2(spawn.tangent.x, spawn.tangent.z)
+    const preservedSpeed = Math.max(16, s.speed)
+
+    s.x = spawn.position.x + spawn.right.x * clampedLat
+    s.y = spawn.position.y
+    s.z = spawn.position.z + spawn.right.z * clampedLat
+    s.vx = Math.sin(spawnYaw) * preservedSpeed
+    s.vz = Math.cos(spawnYaw) * preservedSpeed
+    s.vy = 0
+    s.moveYaw = spawnYaw
+    s.travelAngle = spawnYaw
+    s.yaw = normalizeAngle(spawnYaw + s.visualDriftAngle)
+    s.forwardSpeed = preservedSpeed
+    s.lateralSpeed = 0
+    s.speed = preservedSpeed
+    s.roadPitch = -Math.asin(clamp(spawn.tangent.y, -0.5, 0.5))
+    s.isGrounded = true
+    s.lastCheckpointIndex = 0
+    s.currentSampleIndex = spawn.index
+    s.currentTangentX = spawn.tangent.x
+    s.currentTangentZ = spawn.tangent.z
+    s.progress = spawn.progress
+    s.activeSurface = spawn.surface
+
+    this.callbacks.onEndlessLoopWrap?.()
   }
 
   private cushionWallSlide(

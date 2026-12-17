@@ -10,10 +10,17 @@ import type {
   GhostRecording,
   HandlingMode,
   MedalTier,
+  PaintId,
   SaveData,
   TrackStarsEntry,
 } from '../types/game'
 import { cgDataGetItem, cgDataSetItem } from './crazyGames'
+import {
+  generateDailyMissions,
+  getLocalDateKey,
+  normalizeDailyMissions,
+  syncDailyState,
+} from './dailySystem'
 
 const SAVE_KEY = 'apex_drift_save_v1'
 const GHOST_KEY_PREFIX = 'apex_drift_ghost_'
@@ -36,8 +43,9 @@ const ALL_TRACK_IDS: ReadonlyArray<string> = [
   'sky-arch-gauntlet',
 ]
 
-const DEFAULT_UNLOCKED_TRACKS = ['coastal-viaduct', 'canyon-switchbacks']
+const DEFAULT_UNLOCKED_TRACKS = ['coastal-viaduct']
 const DEFAULT_UNLOCKED_CARS: CarId[] = ['dune-hauler']
+const DEFAULT_UNLOCKED_PAINTS: PaintId[] = ['stock']
 
 const MEDAL_RANK: Record<MedalTier, number> = {
   NONE: 0,
@@ -111,7 +119,40 @@ export function getTotalStarCount(trackStars: Record<string, TrackStarsEntry>): 
   return total
 }
 
+export function getLatestUnlockedTrackId(save: SaveData): string {
+  for (let i = ALL_TRACK_IDS.length - 1; i >= 0; i--) {
+    if (save.unlockedTrackIds.includes(ALL_TRACK_IDS[i])) {
+      return ALL_TRACK_IDS[i]
+    }
+  }
+  return ALL_TRACK_IDS[0]
+}
+
+function normalizePaints(
+  raw: unknown,
+  goldUnlocked: boolean,
+): PaintId[] {
+  const valid = new Set<PaintId>(DEFAULT_UNLOCKED_PAINTS)
+  if (Array.isArray(raw)) {
+    for (const p of raw) {
+      if (
+        p === 'stock' ||
+        p === 'sunset-metallic' ||
+        p === 'glacier-chrome' ||
+        p === 'apex-gold'
+      ) {
+        valid.add(p)
+      }
+    }
+  }
+  if (goldUnlocked) {
+    valid.add('apex-gold')
+  }
+  return Array.from(valid)
+}
+
 export function createDefaultSave(): SaveData {
+  const todayKey = getLocalDateKey()
   return {
     racerName: 'DRIVER',
     ghostEnabled: true,
@@ -127,11 +168,23 @@ export function createDefaultSave(): SaveData {
     goldFinishUnlocked: false,
     useGoldFinish: false,
     hasCompletedOnboarding: false,
+    dailyStreak: 1,
+    lastLoginDate: todayKey,
+    claimedToday: false,
+    dailyMissions: generateDailyMissions(todayKey),
+    unlockedPaints: [...DEFAULT_UNLOCKED_PAINTS],
+    equippedPaint: 'stock',
+    proSpecUnlocked: false,
+    useProSpec: false,
+    endlessBestScore: 0,
+    endlessBestCheckpoints: 0,
+    totalRacesCompleted: 0,
   }
 }
 
 function parseSaveData(raw: string | null): SaveData {
   const defaults = createDefaultSave()
+  const todayKey = getLocalDateKey()
   if (!raw) return defaults
   try {
     const parsed = JSON.parse(raw) as Partial<SaveData>
@@ -157,13 +210,33 @@ function parseSaveData(raw: string | null): SaveData {
     const trackStars = normalizeTrackStars(parsed.trackStars)
     const totalStars = getTotalStarCount(trackStars)
     const goldFinishUnlocked = Boolean(parsed.goldFinishUnlocked) || totalStars >= MAX_TOTAL_STARS
-    const useGoldFinish = goldFinishUnlocked && Boolean(parsed.useGoldFinish)
+    const unlockedPaints = normalizePaints(parsed.unlockedPaints, goldFinishUnlocked)
+
+    let equippedPaint: PaintId = 'stock'
+    if (
+      parsed.equippedPaint &&
+      unlockedPaints.includes(parsed.equippedPaint)
+    ) {
+      equippedPaint = parsed.equippedPaint
+    } else if (goldFinishUnlocked && Boolean(parsed.useGoldFinish)) {
+      equippedPaint = 'apex-gold'
+    }
+
+    const useGoldFinish = equippedPaint === 'apex-gold' && goldFinishUnlocked
+    const proSpecUnlocked = Boolean(parsed.proSpecUnlocked)
+    const useProSpec = proSpecUnlocked && Boolean(parsed.useProSpec)
+
     const hasCompletedOnboarding =
       Boolean(parsed.hasCompletedOnboarding) ||
       Object.keys(parsed.bestTimes ?? {}).length > 0 ||
       totalStars > 0
 
-    return {
+    const rawStreak =
+      typeof parsed.dailyStreak === 'number' && Number.isFinite(parsed.dailyStreak)
+        ? Math.max(1, Math.min(7, Math.floor(parsed.dailyStreak)))
+        : 1
+
+    const save: SaveData = {
       racerName:
         typeof parsed.racerName === 'string'
           ? sanitizeRacerName(parsed.racerName)
@@ -191,7 +264,33 @@ function parseSaveData(raw: string | null): SaveData {
       goldFinishUnlocked,
       useGoldFinish,
       hasCompletedOnboarding,
+      dailyStreak: rawStreak,
+      lastLoginDate:
+        typeof parsed.lastLoginDate === 'string' ? parsed.lastLoginDate : null,
+      claimedToday: Boolean(parsed.claimedToday),
+      dailyMissions: normalizeDailyMissions(parsed.dailyMissions, todayKey),
+      unlockedPaints,
+      equippedPaint,
+      proSpecUnlocked,
+      useProSpec,
+      endlessBestScore:
+        typeof parsed.endlessBestScore === 'number' &&
+        Number.isFinite(parsed.endlessBestScore)
+          ? Math.max(0, Math.floor(parsed.endlessBestScore))
+          : 0,
+      endlessBestCheckpoints:
+        typeof parsed.endlessBestCheckpoints === 'number' &&
+        Number.isFinite(parsed.endlessBestCheckpoints)
+          ? Math.max(0, Math.floor(parsed.endlessBestCheckpoints))
+          : 0,
+      totalRacesCompleted:
+        typeof parsed.totalRacesCompleted === 'number' &&
+        Number.isFinite(parsed.totalRacesCompleted)
+          ? Math.max(0, Math.floor(parsed.totalRacesCompleted))
+          : Object.keys(parsed.bestTimes ?? {}).length,
     }
+
+    return syncDailyState(save, todayKey)
   } catch {
     return defaults
   }
@@ -275,14 +374,43 @@ export function hydrateSaveFromCrazyData(): SaveData | null {
   const totalStars = getTotalStarCount(mergedStars)
   const goldFinishUnlocked =
     local.goldFinishUnlocked || cloud.goldFinishUnlocked || totalStars >= MAX_TOTAL_STARS
+  const unlockedPaints = normalizePaints(
+    [...local.unlockedPaints, ...cloud.unlockedPaints],
+    goldFinishUnlocked,
+  )
+  const proSpecUnlocked = local.proSpecUnlocked || cloud.proSpecUnlocked
 
   const localIsFresh =
     local.totalCoins === 0 &&
     Object.keys(local.bestTimes).length === 0 &&
     totalStars === 0 &&
+    local.totalRacesCompleted === 0 &&
     local.unlockedCarIds.length <= DEFAULT_UNLOCKED_CARS.length
 
-  const merged: SaveData = {
+  const mergedMissions =
+    cloud.dailyMissions.date === local.dailyMissions.date
+      ? {
+          date: local.dailyMissions.date,
+          chestClaimed:
+            local.dailyMissions.chestClaimed || cloud.dailyMissions.chestClaimed,
+          missions: local.dailyMissions.missions.map((lm, i) => {
+            const cm = cloud.dailyMissions.missions[i]
+            if (!cm || cm.id !== lm.id) return lm
+            return {
+              ...lm,
+              progress: Math.max(lm.progress, cm.progress),
+              claimed: lm.claimed || cm.claimed,
+            }
+          }),
+        }
+      : localIsFresh
+        ? cloud.dailyMissions
+        : local.dailyMissions
+
+  const chosenPaint = localIsFresh ? cloud.equippedPaint : local.equippedPaint
+  const safePaint = unlockedPaints.includes(chosenPaint) ? chosenPaint : 'stock'
+
+  const mergedRaw: SaveData = {
     racerName: localIsFresh ? cloud.racerName : local.racerName,
     ghostEnabled: localIsFresh ? cloud.ghostEnabled : local.ghostEnabled,
     totalCoins: Math.max(local.totalCoins, cloud.totalCoins),
@@ -295,13 +423,34 @@ export function hydrateSaveFromCrazyData(): SaveData | null {
     upgrades: mergedUpgrades,
     trackStars: mergedStars,
     goldFinishUnlocked,
-    useGoldFinish:
-      goldFinishUnlocked &&
-      (localIsFresh ? cloud.useGoldFinish : local.useGoldFinish),
+    useGoldFinish: safePaint === 'apex-gold' && goldFinishUnlocked,
     hasCompletedOnboarding:
       local.hasCompletedOnboarding || cloud.hasCompletedOnboarding,
+    dailyStreak: Math.max(local.dailyStreak, cloud.dailyStreak),
+    lastLoginDate:
+      cloud.lastLoginDate &&
+      (!local.lastLoginDate || cloud.lastLoginDate > local.lastLoginDate)
+        ? cloud.lastLoginDate
+        : local.lastLoginDate,
+    claimedToday: local.claimedToday || cloud.claimedToday,
+    dailyMissions: mergedMissions,
+    unlockedPaints,
+    equippedPaint: safePaint,
+    proSpecUnlocked,
+    useProSpec:
+      proSpecUnlocked && (localIsFresh ? cloud.useProSpec : local.useProSpec),
+    endlessBestScore: Math.max(local.endlessBestScore, cloud.endlessBestScore),
+    endlessBestCheckpoints: Math.max(
+      local.endlessBestCheckpoints,
+      cloud.endlessBestCheckpoints,
+    ),
+    totalRacesCompleted: Math.max(
+      local.totalRacesCompleted,
+      cloud.totalRacesCompleted,
+    ),
   }
 
+  const merged = syncDailyState(mergedRaw)
   writeSaveData(merged)
   return merged
 }

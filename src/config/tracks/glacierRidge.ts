@@ -109,7 +109,7 @@ export const GLACIER_RIDGE_TRACK: TrackDefinition = {
   },
   driftMasterScore: 3600,
   unlocksAfterTrackId: 'harbor-highway',
-  unlockCost: 100,
+  unlockCost: 260,
   skyTop: '#82D4FA',
   skyHorizon: '#EFF8FF',
   fogColor: '#E0F2FE',

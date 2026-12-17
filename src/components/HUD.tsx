@@ -48,6 +48,8 @@ export function HUD({
   const boostReady = telemetry.boostCharge >= 20 || telemetry.isBoosting
   const surface = getSurfaceProfile(telemetry.activeSurface)
   const mp = telemetry.multiplayer?.roomCode ? telemetry.multiplayer : null
+  const endless = telemetry.endless?.active ? telemetry.endless : null
+  const endlessLowTime = Boolean(endless && endless.timeRemaining < 6.0)
   const activeStandings = mp
     ? mp.standings
     : telemetry.isAiRaceActive && telemetry.raceStandings.length > 0
@@ -99,10 +101,16 @@ export function HUD({
                 <span className="hud-progress-pct">{progressPct}%</span>
               </div>
               <div className="hud-stats-mini-row">
-                <span className="hud-coins-mini">
-                  <span className="coin-dot" aria-hidden="true" />
-                  {telemetry.coinsCollected}/{telemetry.totalCoinsInTrack}
-                </span>
+                {endless ? (
+                  <span className="hud-endless-mini">
+                    CP {endless.checkpointsCleared} · L{endless.loopNumber}
+                  </span>
+                ) : (
+                  <span className="hud-coins-mini">
+                    <span className="coin-dot" aria-hidden="true" />
+                    {telemetry.coinsCollected}/{telemetry.totalCoinsInTrack}
+                  </span>
+                )}
                 <span className="hud-cones-mini">
                   <span className="hud-cones-dot" aria-hidden="true" />
                   {telemetry.conesHit}/{telemetry.totalCones}
@@ -160,9 +168,12 @@ export function HUD({
             )}
           </div>
 
-          {/* Top-Center: Stopwatch + Live Ghost Split Delta Pill */}
+          {/* Top-Center: Endless Checkpoint Countdown OR Stopwatch + Split Delta */}
           <div className="hud-center-stack">
-            <div className="hud-pill hud-timer-pill" aria-label="Race stopwatch">
+            <div
+              className={`hud-pill hud-timer-pill ${endless ? 'hud-timer-pill--endless' : ''} ${endlessLowTime ? 'hud-timer-pill--urgent' : ''}`}
+              aria-label={endless ? 'Endless checkpoint timer' : 'Race stopwatch'}
+            >
               <svg
                 className="hud-timer-icon"
                 viewBox="0 0 24 24"
@@ -176,8 +187,18 @@ export function HUD({
                 <path d="M12 9v4l2.5 1.5" />
                 <path d="M9 3h6" />
               </svg>
-              <span>{formatRaceTime(telemetry.elapsedTime)}</span>
+              <span>
+                {endless
+                  ? `${endless.timeRemaining.toFixed(1)}s`
+                  : formatRaceTime(telemetry.elapsedTime)}
+              </span>
             </div>
+
+            {endless && (
+              <div className="hud-endless-cp-pill" aria-label="Endless checkpoints">
+                CHECKPOINTS: {endless.checkpointsCleared}
+              </div>
+            )}
 
             {telemetry.splitDelta !== null && (
               <div
@@ -365,8 +386,8 @@ export function HUD({
         >
           <div className="hud-onboarding-pill">
             {hasTouchControls
-              ? 'TOUCH & DRAG ANYWHERE TO DRIFT · TAP BOOST'
-              : 'HOLD MOUSE & DRAG (OR A / D) TO DRIFT · SHIFT FOR BOOST'}
+              ? 'TOUCH & DRAG TO DRIFT · TAP BOOST'
+              : 'A / D OR ← / → TO DRIFT · SHIFT / SPACE FOR BOOST'}
           </div>
         </div>
 

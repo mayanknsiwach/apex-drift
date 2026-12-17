@@ -5,9 +5,10 @@ import {
   getMinCoinShortfallForGarageAction,
   getUpgradeCost,
   MAX_UPGRADE_LEVEL,
+  PAINT_CATALOG,
   UPGRADE_META,
 } from '../config/cars'
-import type { CarId, SaveData, UpgradeCategory } from '../types/game'
+import type { CarId, PaintId, SaveData, UpgradeCategory } from '../types/game'
 import { getTotalStarCount, MAX_TOTAL_STARS } from '../utils/storage'
 
 interface GarageModalProps {
@@ -20,7 +21,8 @@ interface GarageModalProps {
   onEquipCar: (carId: CarId) => void
   onUnlockCar: (carId: CarId, cost: number) => void
   onUpgradeCar: (carId: CarId, category: UpgradeCategory, cost: number) => void
-  onToggleGoldFinish: () => void
+  onSelectPaint: (paintId: PaintId) => void
+  onToggleProSpec: () => void
   onBack: () => void
 }
 
@@ -34,7 +36,8 @@ export function GarageModal({
   onEquipCar,
   onUnlockCar,
   onUpgradeCar,
-  onToggleGoldFinish,
+  onSelectPaint,
+  onToggleProSpec,
   onBack,
 }: GarageModalProps) {
   const car = getCarDefinition(previewCarId)
@@ -48,9 +51,10 @@ export function GarageModal({
   const shortfall = getMinCoinShortfallForGarageAction(saveData, car.id)
   const highlightRewardAd = shortfall !== null && shortfall <= 50
 
-  const speedBoost = Math.round(carUpgrades.engine * 3.5)
+  const proBonus = saveData.useProSpec ? 5 : 0
+  const speedBoost = Math.round(carUpgrades.engine * 3.5) + proBonus
   const driftBoost = Math.round(carUpgrades.tires * 3.5)
-  const boostBoost = Math.round(carUpgrades.turbo * 3.5)
+  const boostBoost = Math.round(carUpgrades.turbo * 3.5) + proBonus
 
   const effectiveSpeed = Math.min(100, car.stats.speed + speedBoost)
   const effectiveDrift = Math.min(100, car.stats.drift + driftBoost)
@@ -198,29 +202,63 @@ export function GarageModal({
           })}
         </div>
 
+        <div className="paint-kit-box">
+          <div className="paint-kit-head">
+            <span className="paint-kit-title">CUSTOM PAINTS</span>
+            <span className="paint-kit-sub">
+              ★ {totalStars}/{MAX_TOTAL_STARS} FOR APEX GOLD
+            </span>
+          </div>
+          <div className="paint-swatch-row" role="group" aria-label="Car paint finish">
+            {PAINT_CATALOG.map((p) => {
+              const paintUnlocked = saveData.unlockedPaints.includes(p.id)
+              const paintActive = saveData.equippedPaint === p.id
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  disabled={!paintUnlocked}
+                  className={`paint-swatch-btn ${paintActive ? 'paint-swatch-btn--active' : ''} ${!paintUnlocked ? 'paint-swatch-btn--locked' : ''}`}
+                  title={paintUnlocked ? p.name : `${p.name} (${p.unlockSource})`}
+                  onClick={() => onSelectPaint(p.id)}
+                >
+                  <span
+                    className="paint-swatch-dot"
+                    style={{ background: p.swatchBg }}
+                    aria-hidden="true"
+                  />
+                  <span className="paint-swatch-label">
+                    {paintUnlocked ? p.name.split(' ')[0] : p.unlockSource}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
         <div className="apex-gold-bar">
           <div className="apex-gold-info">
             <span className="apex-gold-swatch" aria-hidden="true" />
             <div className="apex-gold-copy">
-              <span className="apex-gold-title">APEX GOLD FINISH</span>
+              <span className="apex-gold-title">APEX PRO SPEC AERO</span>
               <span className="apex-gold-sub">
-                {saveData.goldFinishUnlocked
-                  ? 'Metallic Sunburst Paint Unlocked'
-                  : `UNLOCK AT 15 ★ (${totalStars}/${MAX_TOTAL_STARS})`}
+                {saveData.proSpecUnlocked
+                  ? 'Widebody GT Wing +5% Single-Player'
+                  : 'Day 7 Streak · Widebody GT +5%'}
               </span>
             </div>
           </div>
-          {saveData.goldFinishUnlocked ? (
+          {saveData.proSpecUnlocked ? (
             <button
               type="button"
-              className={`apex-gold-toggle ${saveData.useGoldFinish ? 'apex-gold-toggle--on' : ''}`}
-              onClick={onToggleGoldFinish}
-              aria-pressed={saveData.useGoldFinish}
+              className={`apex-gold-toggle ${saveData.useProSpec ? 'apex-gold-toggle--on' : ''}`}
+              onClick={onToggleProSpec}
+              aria-pressed={saveData.useProSpec}
             >
-              {saveData.useGoldFinish ? 'GOLD ON' : 'GOLD OFF'}
+              {saveData.useProSpec ? 'PRO ON' : 'PRO OFF'}
             </button>
           ) : (
-            <span className="apex-gold-lock-tag">15 ★ REWARD</span>
+            <span className="apex-gold-lock-tag">DAY 7 REWARD</span>
           )}
         </div>
 

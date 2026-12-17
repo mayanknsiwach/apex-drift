@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import type { CarId, CarState } from '../types/game'
+import type { CarId, CarState, PaintId } from '../types/game'
 
 export interface VehicleRig {
   root: THREE.Group
@@ -26,7 +26,8 @@ export function buildVehicleRig(
   carId: CarId,
   ghostOptions?: GhostVisualOptions,
   solidPaintColor?: string,
-  goldFinish = false,
+  paintId: PaintId = 'stock',
+  proSpec = false,
 ): VehicleRig {
   const root = new THREE.Group()
   const chassisGroup = new THREE.Group()
@@ -131,15 +132,25 @@ export function buildVehicleRig(
     return mesh
   }
 
-  const isApexGold = goldFinish && !isGhost && !solidPaintColor
+  const activePaint: PaintId =
+    !isGhost && !solidPaintColor ? paintId : 'stock'
+
   const makePaintMat = (
     defaultColor: string,
     roughness = 0.4,
     metalness = 0.1,
-  ): THREE.MeshStandardMaterial =>
-    isApexGold
-      ? makeMat('#F59E0B', 0.22, 0.72, '#D97706', 0.14)
-      : makeMat(solidPaintColor ?? defaultColor, roughness, metalness)
+  ): THREE.MeshStandardMaterial => {
+    if (activePaint === 'apex-gold') {
+      return makeMat('#F59E0B', 0.22, 0.72, '#D97706', 0.14)
+    }
+    if (activePaint === 'sunset-metallic') {
+      return makeMat('#EA580C', 0.24, 0.68, '#F43F5E', 0.12)
+    }
+    if (activePaint === 'glacier-chrome') {
+      return makeMat('#E0F2FE', 0.16, 0.85, '#7DD3FC', 0.1)
+    }
+    return makeMat(solidPaintColor ?? defaultColor, roughness, metalness)
+  }
 
   let wheelRadius = 0.44
   let wheelWidth = 0.34
@@ -254,12 +265,22 @@ export function buildVehicleRig(
     addBox(chassisGroup, 0.32, 0.18, 0.08, 0.66, 0.84, -1.98, brakeLightMat, false)
     addBox(chassisGroup, 0.32, 0.18, 0.08, -0.66, 0.84, -1.98, brakeLightMat, false)
   } else if (carId === 'solstice-wedge') {
-    const creamMat = isApexGold
-      ? makeMat('#FBBF24', 0.2, 0.74, '#D97706', 0.15)
-      : makePaintMat('#FAF5E8', 0.32, 0.14)
-    const terraMat = isApexGold
-      ? makeMat('#FEF3C7', 0.28, 0.55)
-      : makeMat(solidPaintColor ? '#F8FAFC' : '#E05A3A', 0.36, 0.12)
+    const creamMat =
+      activePaint === 'apex-gold'
+        ? makeMat('#FBBF24', 0.2, 0.74, '#D97706', 0.15)
+        : activePaint === 'sunset-metallic'
+          ? makeMat('#FB7185', 0.22, 0.68, '#EA580C', 0.12)
+          : activePaint === 'glacier-chrome'
+            ? makeMat('#F0F9FF', 0.16, 0.86, '#BAE6FD', 0.1)
+            : makePaintMat('#FAF5E8', 0.32, 0.14)
+    const terraMat =
+      activePaint === 'apex-gold'
+        ? makeMat('#FEF3C7', 0.28, 0.55)
+        : activePaint === 'sunset-metallic'
+          ? makeMat('#F59E0B', 0.25, 0.58)
+          : activePaint === 'glacier-chrome'
+            ? makeMat('#0284C7', 0.28, 0.5)
+            : makeMat(solidPaintColor ? '#F8FAFC' : '#E05A3A', 0.36, 0.12)
 
     wheelRadius = 0.42
     wheelWidth = 0.36
@@ -353,6 +374,37 @@ export function buildVehicleRig(
   pipe.position.copy(exhaustPos)
   chassisGroup.add(pipe)
 
+  // Day-7 APEX PRO SPEC Widebody Aero Kit + GT Wing + Gold Trim
+  if (proSpec && !isGhost && !solidPaintColor) {
+    const goldTrimMat = makeMat('#FBBF24', 0.24, 0.74, '#D97706', 0.14)
+    const carbonMat = makeMat('#1E293B', 0.55, 0.2)
+
+    // Widebody side skirts + gold pinstripe trim
+    for (const sx of [-1, 1]) {
+      addBox(chassisGroup, 0.16, 0.14, 2.75, sx * 1.07, 0.48, 0.05, carbonMat)
+      addBox(chassisGroup, 0.05, 0.07, 2.65, sx * 1.14, 0.52, 0.05, goldTrimMat, false)
+      // Flared fender overfenders
+      addBox(chassisGroup, 0.22, 0.2, 1.04, sx * 1.08, 0.84, frontAxleZ, carbonMat)
+      addBox(chassisGroup, 0.22, 0.2, 1.04, sx * 1.08, 0.84, rearAxleZ, carbonMat)
+    }
+
+    // Front aero chin splitter + gold edge
+    addBox(chassisGroup, 2.18, 0.1, 0.44, 0, 0.44, frontAxleZ + 0.88, carbonMat)
+    addBox(chassisGroup, 2.2, 0.05, 0.1, 0, 0.45, frontAxleZ + 1.08, goldTrimMat, false)
+
+    // Twin-strut GT rear wing + gold endplates
+    const wingY = carId === 'solstice-wedge' ? 1.44 : 1.72
+    const wingZ = rearAxleZ - 0.8
+    for (const sx of [-0.62, 0.62]) {
+      addBox(chassisGroup, 0.09, 0.48, 0.16, sx, wingY - 0.24, wingZ + 0.06, carbonMat)
+    }
+    addBox(chassisGroup, 2.18, 0.09, 0.46, 0, wingY, wingZ, carbonMat)
+    addBox(chassisGroup, 2.14, 0.04, 0.12, 0, wingY + 0.05, wingZ - 0.14, goldTrimMat, false)
+    for (const sx of [-1.09, 1.09]) {
+      addBox(chassisGroup, 0.06, 0.28, 0.5, sx, wingY, wingZ, goldTrimMat, false)
+    }
+  }
+
   const flameGroup = new THREE.Group()
   flameGroup.position.set(exhaustPos.x, exhaustPos.y, exhaustPos.z - 0.2)
   const outerConeGeo = new THREE.ConeGeometry(0.22, 1.25, 7)
@@ -416,24 +468,41 @@ export class CarMesh {
   public readonly root: THREE.Group
   private rig: VehicleRig
   private currentCarId: CarId
-  private currentGoldFinish = false
+  private currentPaintId: PaintId = 'stock'
+  private currentProSpec = false
   private celebratePending = false
   private celebrateStartTime = -10
 
-  constructor(initialCarId: CarId = 'dune-hauler', goldFinish = false) {
+  constructor(
+    initialCarId: CarId = 'dune-hauler',
+    paintId: PaintId = 'stock',
+    proSpec = false,
+  ) {
     this.root = new THREE.Group()
     this.currentCarId = initialCarId
-    this.currentGoldFinish = goldFinish
-    this.rig = buildVehicleRig(initialCarId, undefined, undefined, goldFinish)
+    this.currentPaintId = paintId
+    this.currentProSpec = proSpec
+    this.rig = buildVehicleRig(initialCarId, undefined, undefined, paintId, proSpec)
     this.root.add(this.rig.root)
   }
 
-  public setCarModel(carId: CarId, goldFinish = this.currentGoldFinish): void {
-    if (this.currentCarId === carId && this.currentGoldFinish === goldFinish) return
+  public setCarModel(
+    carId: CarId,
+    paintId: PaintId = this.currentPaintId,
+    proSpec = this.currentProSpec,
+  ): void {
+    if (
+      this.currentCarId === carId &&
+      this.currentPaintId === paintId &&
+      this.currentProSpec === proSpec
+    ) {
+      return
+    }
     this.clearModel()
     this.currentCarId = carId
-    this.currentGoldFinish = goldFinish
-    this.rig = buildVehicleRig(carId, undefined, undefined, goldFinish)
+    this.currentPaintId = paintId
+    this.currentProSpec = proSpec
+    this.rig = buildVehicleRig(carId, undefined, undefined, paintId, proSpec)
     this.root.add(this.rig.root)
   }
 

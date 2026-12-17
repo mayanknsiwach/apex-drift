@@ -69,16 +69,35 @@ export function TrackSelect({
             className={`sp-mode-pill ${singlePlayerMode === 'RACE' ? 'sp-mode-pill--active' : ''}`}
             onClick={() => onSelectSinglePlayerMode('RACE')}
           >
-            RACE · 3 AI
+            RACE (3 AI)
+          </button>
+          <button
+            type="button"
+            className={`sp-mode-pill ${singlePlayerMode === 'ENDLESS' ? 'sp-mode-pill--active' : ''}`}
+            onClick={() => onSelectSinglePlayerMode('ENDLESS')}
+          >
+            ENDLESS
           </button>
           <button
             type="button"
             className={`sp-mode-pill ${singlePlayerMode === 'TIME_TRIAL' ? 'sp-mode-pill--active' : ''}`}
             onClick={() => onSelectSinglePlayerMode('TIME_TRIAL')}
           >
-            TIME TRIAL · GHOST
+            TIME TRIAL
           </button>
         </div>
+
+        {singlePlayerMode === 'ENDLESS' && (
+          <div className="endless-banner-hint">
+            <span>25s CHECKPOINT TIMER · +11s PER GATE · +2s FOR x3+ DRIFT</span>
+            {saveData.endlessBestCheckpoints > 0 && (
+              <strong>
+                BEST: {saveData.endlessBestCheckpoints} CP ·{' '}
+                {saveData.endlessBestScore.toLocaleString()} PTS
+              </strong>
+            )}
+          </div>
+        )}
 
         {sharedChallengeUrl && !hideExternalChallengeShare && (
           <input
@@ -169,10 +188,14 @@ export function TrackSelect({
                       onClick={() => onSelectAndPlay(track.id)}
                     >
                       {isActive
-                        ? 'PLAY TRACK'
+                        ? singlePlayerMode === 'ENDLESS'
+                          ? 'ENDLESS DRIFT'
+                          : 'PLAY TRACK'
                         : singlePlayerMode === 'RACE'
                           ? 'RACE'
-                          : 'TIME TRIAL'}
+                          : singlePlayerMode === 'ENDLESS'
+                            ? 'ENDLESS'
+                            : 'TIME TRIAL'}
                     </button>
                     {hasSavedGhost && !hideExternalChallengeShare && (
                       <button
@@ -188,7 +211,7 @@ export function TrackSelect({
                 ) : (
                   <div className="track-lock-actions">
                     <span className="track-lock-hint">
-                      Finish Track {track.number - 1} or unlock early
+                      Top 2 on Track {track.number - 1} or unlock early
                     </span>
                     <button
                       type="button"

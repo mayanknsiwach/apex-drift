@@ -102,7 +102,7 @@ export const HARBOR_HIGHWAY_TRACK: TrackDefinition = {
   },
   driftMasterScore: 3200,
   unlocksAfterTrackId: 'canyon-switchbacks',
-  unlockCost: 60,
+  unlockCost: 180,
   skyTop: '#6BC2FA',
   skyHorizon: '#E0F2FE',
   fogColor: '#CBEFFC',

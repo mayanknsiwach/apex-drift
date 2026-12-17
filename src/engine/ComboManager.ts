@@ -4,13 +4,14 @@ const GRACE_WINDOW_SEC = 2.8
 
 export interface ComboCallbacks {
   onMultiplierUp?: (multiplier: number) => void
-  onComboBanked?: (bankedScore: number) => void
+  onComboBanked?: (bankedScore: number, multiplier: number) => void
   onComboLost?: () => void
 }
 
 export class ComboManager {
   private unbankedPoints = 0
   private multiplier = 1
+  private maxMultiplierReached = 1
   private graceTimer = 0
   private driftChainSec = 0
   private chainEventCount = 0
@@ -24,6 +25,7 @@ export class ComboManager {
   public reset(): void {
     this.unbankedPoints = 0
     this.multiplier = 1
+    this.maxMultiplierReached = 1
     this.graceTimer = 0
     this.driftChainSec = 0
     this.chainEventCount = 0
@@ -61,6 +63,9 @@ export class ComboManager {
 
     if (next > prev) {
       this.multiplier = next
+      if (next > this.maxMultiplierReached) {
+        this.maxMultiplierReached = next
+      }
       this.callbacks.onMultiplierUp?.(next)
     } else {
       this.multiplier = Math.max(this.multiplier, next)
@@ -108,15 +113,20 @@ export class ComboManager {
       this.chainEventCount = 0
       return 0
     }
-    const banked = Math.round(this.unbankedPoints) * this.multiplier
+    const usedMult = this.multiplier
+    const banked = Math.round(this.unbankedPoints) * usedMult
     this.totalBankedScore += banked
     this.unbankedPoints = 0
     this.multiplier = 1
     this.graceTimer = 0
     this.driftChainSec = 0
     this.chainEventCount = 0
-    this.callbacks.onComboBanked?.(banked)
+    this.callbacks.onComboBanked?.(banked, usedMult)
     return banked
+  }
+
+  public getMaxMultiplierReached(): number {
+    return this.maxMultiplierReached
   }
 
   public breakCombo(): boolean {

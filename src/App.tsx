@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChallengeModal } from './components/ChallengeModal'
+import { DailyModal } from './components/DailyModal'
 import { FinishOverlay } from './components/FinishOverlay'
 import { GarageModal } from './components/GarageModal'
 import { HUD } from './components/HUD'
@@ -15,18 +16,27 @@ import { GameEngine } from './engine/GameEngine'
 import type { InputManager } from './engine/InputManager'
 import type {
   CarId,
+  DailyMissionMetric,
   GhostRecording,
   HandlingMode,
   HudFeedbackEvent,
   HudFeedbackTone,
   HudTelemetry,
   MedalTier,
+  PaintId,
   SaveData,
   SinglePlayerMode,
   TrackStarKey,
   TrackStarsEntry,
   UpgradeCategory,
 } from './types/game'
+import {
+  applyDailyStreakClaim,
+  applyRunProgressToMissions,
+  DAILY_CHEST_BONUS,
+  isDailyChestReady,
+  syncDailyState,
+} from './utils/dailySystem'
 import {
   buildChallengeUrl,
   decodeChallenge,
@@ -48,6 +58,7 @@ import { buildRoomInviteUrl, extractRoomFromHash } from './utils/roomLink'
 import {
   createEmptyTrackStars,
   getBetterMedal,
+  getLatestUnlockedTrackId,
   getMedalBonus,
   getTotalStarCount,
   hydrateSaveFromCrazyData,
@@ -59,7 +70,7 @@ import {
   writeSaveData,
 } from './utils/storage'
 
-type UiOverlay = 'NONE' | 'TRACKS' | 'GARAGE' | 'MULTIPLAYER'
+type UiOverlay = 'NONE' | 'TRACKS' | 'GARAGE' | 'MULTIPLAYER' | 'DAILY'
 
 function getMultiplayerPlacementReward(rank: number | null): number {
   switch (rank) {
@@ -112,7 +123,9 @@ export function App() {
   const [saveData, setSaveData] = useState<SaveData>(loadSaveData)
   const [cgStatus, setCgStatus] = useState<CrazyGamesStatus>(getCrazyGamesStatus)
   const [isRewardedAdBusy, setIsRewardedAdBusy] = useState(false)
-  const [activeTrackId, setActiveTrackId] = useState<string>(COASTAL_VIADUCT_TRACK.id)
+  const [activeTrackId, setActiveTrackId] = useState<string>(() =>
+    getLatestUnlockedTrackId(saveData),
+  )
   const [singlePlayerMode, setSinglePlayerMode] = useState<SinglePlayerMode>('RACE')
   const [uiOverlay, setUiOverlay] = useState<UiOverlay>('NONE')
   const [previewCarId, setPreviewCarId] = useState<CarId>(saveData.selectedCarId)
@@ -169,12 +182,16 @@ export function App() {
     hasActiveGhost: false,
     splitDelta: null,
     showOnboardingHint: !saveData.hasCompletedOnboarding,
+    endless: null,
     multiplayer: null,
   }))
 
   const [finishResult, setFinishResult] = useState<{
     medal: MedalTier
     isNewBest: boolean
+    isEndless: boolean
+    endlessCheckpoints: number
+    isNewBestEndless: boolean
     unlockedNextTrackId: string | null
     hasShareableGhost: boolean
     comboScore: number
@@ -188,6 +205,9 @@ export function App() {
   }>({
     medal: 'NONE',
     isNewBest: false,
+    isEndless: false,
+    endlessCheckpoints: 0,
+    isNewBestEndless: false,
     unlockedNextTrackId: null,
     hasShareableGhost: false,
     comboScore: 0,
@@ -237,6 +257,12 @@ export function App() {
       comboScore: number
       comboCoins: number
       aiPlacementRank: number | null
+      isEndless: boolean
+      endlessCheckpoints: number
+      propsSmashed: number
+      boostPadsHit: number
+      maxComboMultiplier: number
+      overtakesCount: number
       recording: GhostRecording
       savedNewPbGhost: boolean
       multiplayerRank: number | null
@@ -248,7 +274,69 @@ export function App() {
           pendingMidgameAdRef.current = true
         }
       }
-      setSaveData((prev) => {
+      setSaveData((rawPrev) => {
+        const prev = syncDailyState(rawPrev)
+
+        if (info.isEndless) {
+          const endlessCoins =
+            info.endlessCheckpoints * 10 + info.comboCoins + info.coinsCollected
+          const isNewBestEndless =
+            info.endlessCheckpoints > prev.endlessBestCheckpoints ||
+            info.comboScore > prev.endlessBestScore
+          const nextEndlessBestScore = Math.max(prev.endlessBestScore, info.comboScore)
+          const nextEndlessBestCheckpoints = Math.max(
+            prev.endlessBestCheckpoints,
+            info.endlessCheckpoints,
+          )
+          engineRef.current?.setEndlessRecords(
+            nextEndlessBestScore,
+            nextEndlessBestCheckpoints,
+          )
+          if (isNewBestEndless || info.endlessCheckpoints >= 4) {
+            cgHappytime()
+          }
+
+          const { nextRecord } = applyRunProgressToMissions(prev.dailyMissions, {
+            isEndless: true,
+            isMultiplayer: false,
+            driftScoreBanked: info.comboScore,
+            propsSmashed: info.propsSmashed,
+            boostPadsHit: info.boostPadsHit,
+            wonAiRace: false,
+            maxComboMultiplier: info.maxComboMultiplier,
+            endlessCheckpointsCleared: info.endlessCheckpoints,
+            overtakesCount: 0,
+          })
+
+          const nextSave: SaveData = {
+            ...prev,
+            totalCoins: prev.totalCoins + endlessCoins,
+            dailyMissions: nextRecord,
+            endlessBestScore: nextEndlessBestScore,
+            endlessBestCheckpoints: nextEndlessBestCheckpoints,
+            totalRacesCompleted: prev.totalRacesCompleted + 1,
+          }
+          writeSaveData(nextSave)
+          setFinishResult({
+            medal: 'NONE',
+            isNewBest: false,
+            isEndless: true,
+            endlessCheckpoints: info.endlessCheckpoints,
+            isNewBestEndless,
+            unlockedNextTrackId: null,
+            hasShareableGhost: false,
+            comboScore: info.comboScore,
+            comboCoins: info.comboCoins,
+            aiPlacementRank: null,
+            aiCoins: 0,
+            trackStars: prev.trackStars[info.trackId] ?? createEmptyTrackStars(),
+            newlyEarnedStars: [],
+            starCoins: 0,
+            hasDoubledCoins: false,
+          })
+          return nextSave
+        }
+
         const prevBest = prev.bestTimes[info.trackId]
         const isNewBest = prevBest === undefined || info.finishTime < prevBest
         const nextBestTime = isNewBest ? info.finishTime : prevBest
@@ -265,6 +353,7 @@ export function App() {
         const newlyEarnedStars: TrackStarKey[] = []
         let starCoins = 0
         let nextGoldFinishUnlocked = prev.goldFinishUnlocked
+        const nextUnlockedPaints = new Set<PaintId>(prev.unlockedPaints)
 
         if (info.multiplayerRank === null) {
           const trackDef = getTrackById(info.trackId)
@@ -290,6 +379,7 @@ export function App() {
           starCoins = newlyEarnedStars.length * STAR_FIRST_TIME_BONUS
           if (getTotalStarCount(nextTrackStarsMap) >= MAX_TOTAL_STARS) {
             nextGoldFinishUnlocked = true
+            nextUnlockedPaints.add('apex-gold')
           }
           if (newlyEarnedStars.length > 0) {
             engineRef.current?.playStarStampSound()
@@ -314,14 +404,33 @@ export function App() {
 
         const unlockedSet = new Set(prev.unlockedTrackIds)
         let unlockedNextTrackId: string | null = null
-        if (info.multiplayerRank === null) {
+        if (
+          info.multiplayerRank === null &&
+          info.aiPlacementRank !== null &&
+          info.aiPlacementRank <= 2
+        ) {
           for (const t of TRACKS) {
             if (t.unlocksAfterTrackId === info.trackId && !unlockedSet.has(t.id)) {
               unlockedSet.add(t.id)
               unlockedNextTrackId = t.id
+              setActiveTrackId(t.id)
+              engineRef.current?.playStarStampSound()
+              cgHappytime()
             }
           }
         }
+
+        const { nextRecord } = applyRunProgressToMissions(prev.dailyMissions, {
+          isEndless: false,
+          isMultiplayer: info.multiplayerRank !== null,
+          driftScoreBanked: info.comboScore,
+          propsSmashed: info.propsSmashed,
+          boostPadsHit: info.boostPadsHit,
+          wonAiRace: info.aiPlacementRank === 1 || info.multiplayerRank === 1,
+          maxComboMultiplier: info.maxComboMultiplier,
+          endlessCheckpointsCleared: 0,
+          overtakesCount: info.overtakesCount,
+        })
 
         const nextSave: SaveData = {
           ...prev,
@@ -331,11 +440,17 @@ export function App() {
           unlockedTrackIds: Array.from(unlockedSet),
           trackStars: nextTrackStarsMap,
           goldFinishUnlocked: nextGoldFinishUnlocked,
+          unlockedPaints: Array.from(nextUnlockedPaints),
+          dailyMissions: nextRecord,
+          totalRacesCompleted: prev.totalRacesCompleted + 1,
         }
         writeSaveData(nextSave)
         setFinishResult({
           medal: info.medal,
           isNewBest,
+          isEndless: false,
+          endlessCheckpoints: 0,
+          isNewBestEndless: false,
           unlockedNextTrackId,
           hasShareableGhost: info.recording.frames.length >= 2,
           comboScore: info.comboScore,
@@ -358,6 +473,7 @@ export function App() {
     if (!container) return
 
     const initialSave = loadSaveData()
+    const initialLatestTrack = getLatestUnlockedTrackId(initialSave)
     const engine = new GameEngine(
       container,
       {
@@ -377,14 +493,17 @@ export function App() {
         },
         onRaceFinished: handleRaceFinished,
       },
-      COASTAL_VIADUCT_TRACK.id,
+      initialLatestTrack,
       initialSave.selectedCarId,
       initialSave.handlingMode,
       initialSave.racerName,
       initialSave.ghostEnabled,
       initialSave.upgrades,
-      initialSave.useGoldFinish,
+      initialSave.equippedPaint,
+      initialSave.useProSpec,
       initialSave.hasCompletedOnboarding,
+      initialSave.endlessBestScore,
+      initialSave.endlessBestCheckpoints,
     )
     engineRef.current = engine
     setInputManager(engine.inputManager)
@@ -411,14 +530,21 @@ export function App() {
 
       const hydrated = hydrateSaveFromCrazyData()
       if (hydrated) {
+        const latestHydratedTrack = getLatestUnlockedTrackId(hydrated)
         setSaveData(hydrated)
+        setActiveTrackId(latestHydratedTrack)
         setPreviewCarId(hydrated.selectedCarId)
-        engine.setCar(hydrated.selectedCarId, hydrated.useGoldFinish)
+        engine.loadTrack(latestHydratedTrack)
+        engine.setCar(hydrated.selectedCarId, hydrated.equippedPaint, hydrated.useProSpec)
         engine.setCarUpgrades(hydrated.upgrades)
         engine.setHandlingMode(hydrated.handlingMode)
         engine.setRacerName(hydrated.racerName)
         engine.setGhostEnabled(hydrated.ghostEnabled)
         engine.setOnboardingCompleted(hydrated.hasCompletedOnboarding)
+        engine.setEndlessRecords(
+          hydrated.endlessBestScore,
+          hydrated.endlessBestCheckpoints,
+        )
       }
 
       const cgRoom = cgGetInviteParam('room')
@@ -920,46 +1046,59 @@ export function App() {
 
   const handleCloseGarage = useCallback(() => {
     setUiOverlay('NONE')
-    engineRef.current?.setCar(saveData.selectedCarId, saveData.useGoldFinish)
+    engineRef.current?.setCar(
+      saveData.selectedCarId,
+      saveData.equippedPaint,
+      saveData.useProSpec,
+    )
     engineRef.current?.enterTitleScreen()
-  }, [saveData.selectedCarId, saveData.useGoldFinish])
+  }, [saveData.selectedCarId, saveData.equippedPaint, saveData.useProSpec])
 
-  const handlePreviewCar = useCallback((carId: CarId) => {
-    setPreviewCarId(carId)
-    engineRef.current?.setCar(carId)
-  }, [])
+  const handlePreviewCar = useCallback(
+    (carId: CarId) => {
+      setPreviewCarId(carId)
+      engineRef.current?.setCar(carId, saveData.equippedPaint, saveData.useProSpec)
+    },
+    [saveData.equippedPaint, saveData.useProSpec],
+  )
 
-  const handleEquipCar = useCallback((carId: CarId) => {
-    setSaveData((prev) => {
-      const next: SaveData = { ...prev, selectedCarId: carId }
-      writeSaveData(next)
-      return next
-    })
-    engineRef.current?.setCar(carId)
-  }, [])
+  const handleEquipCar = useCallback(
+    (carId: CarId) => {
+      setSaveData((prev) => {
+        const next: SaveData = { ...prev, selectedCarId: carId }
+        writeSaveData(next)
+        return next
+      })
+      engineRef.current?.setCar(carId, saveData.equippedPaint, saveData.useProSpec)
+    },
+    [saveData.equippedPaint, saveData.useProSpec],
+  )
 
-  const handleUnlockCar = useCallback((carId: CarId, cost: number) => {
-    let unlocked = false
-    setSaveData((prev) => {
-      if (prev.totalCoins < cost || prev.unlockedCarIds.includes(carId)) {
-        return prev
+  const handleUnlockCar = useCallback(
+    (carId: CarId, cost: number) => {
+      let unlocked = false
+      setSaveData((prev) => {
+        if (prev.totalCoins < cost || prev.unlockedCarIds.includes(carId)) {
+          return prev
+        }
+        unlocked = true
+        const next: SaveData = {
+          ...prev,
+          totalCoins: prev.totalCoins - cost,
+          unlockedCarIds: [...prev.unlockedCarIds, carId],
+          selectedCarId: carId,
+        }
+        writeSaveData(next)
+        return next
+      })
+      engineRef.current?.setCar(carId, saveData.equippedPaint, saveData.useProSpec)
+      if (unlocked) {
+        engineRef.current?.playGarageUpgradeJuice()
+        cgHappytime()
       }
-      unlocked = true
-      const next: SaveData = {
-        ...prev,
-        totalCoins: prev.totalCoins - cost,
-        unlockedCarIds: [...prev.unlockedCarIds, carId],
-        selectedCarId: carId,
-      }
-      writeSaveData(next)
-      return next
-    })
-    engineRef.current?.setCar(carId)
-    if (unlocked) {
-      engineRef.current?.playGarageUpgradeJuice()
-      cgHappytime()
-    }
-  }, [])
+    },
+    [saveData.equippedPaint, saveData.useProSpec],
+  )
 
   const handleUpgradeCar = useCallback(
     (carId: CarId, category: UpgradeCategory, cost: number) => {
@@ -997,17 +1136,114 @@ export function App() {
     [],
   )
 
-  const handleToggleGoldFinish = useCallback(() => {
+  const handleSelectPaint = useCallback((paintId: PaintId) => {
     setSaveData((prev) => {
-      if (!prev.goldFinishUnlocked) return prev
-      const nextGold = !prev.useGoldFinish
-      const next: SaveData = { ...prev, useGoldFinish: nextGold }
+      if (!prev.unlockedPaints.includes(paintId)) return prev
+      const next: SaveData = {
+        ...prev,
+        equippedPaint: paintId,
+        useGoldFinish: paintId === 'apex-gold',
+      }
       writeSaveData(next)
-      engineRef.current?.setGoldFinish(nextGold)
+      engineRef.current?.setPaintAndProSpec(paintId, next.useProSpec)
       return next
     })
     engineRef.current?.playGarageUpgradeJuice()
   }, [])
+
+  const handleToggleProSpec = useCallback(() => {
+    setSaveData((prev) => {
+      if (!prev.proSpecUnlocked) return prev
+      const nextPro = !prev.useProSpec
+      const next: SaveData = { ...prev, useProSpec: nextPro }
+      writeSaveData(next)
+      engineRef.current?.setPaintAndProSpec(next.equippedPaint, nextPro)
+      return next
+    })
+    engineRef.current?.playGarageUpgradeJuice()
+  }, [])
+
+  const handleOpenDaily = useCallback(() => {
+    setSaveData((prev) => syncDailyState(prev))
+    setUiOverlay('DAILY')
+  }, [])
+
+  const handleClaimDailyStreak = useCallback(() => {
+    let claimedMsg: string | null = null
+    setSaveData((prev) => {
+      const { nextSave, reward } = applyDailyStreakClaim(prev)
+      if (!reward) return prev
+      claimedMsg = `DAY ${prev.dailyStreak} CLAIMED: ${reward.fullLabel}!`
+      writeSaveData(nextSave)
+      engineRef.current?.setPaintAndProSpec(
+        nextSave.equippedPaint,
+        nextSave.useProSpec,
+      )
+      return nextSave
+    })
+    if (claimedMsg) {
+      engineRef.current?.playStarStampSound()
+      cgHappytime()
+      showShareToast(claimedMsg)
+    }
+  }, [showShareToast])
+
+  const handleClaimMission = useCallback(
+    (missionId: DailyMissionMetric) => {
+      let claimedCoins = 0
+      setSaveData((rawPrev) => {
+        const prev = syncDailyState(rawPrev)
+        const target = prev.dailyMissions.missions.find((m) => m.id === missionId)
+        if (!target || target.claimed || target.progress < target.target) {
+          return prev
+        }
+        claimedCoins = target.rewardCoins
+        const nextMissions = prev.dailyMissions.missions.map((m) =>
+          m.id === missionId ? { ...m, claimed: true } : m,
+        )
+        const next: SaveData = {
+          ...prev,
+          totalCoins: prev.totalCoins + target.rewardCoins,
+          dailyMissions: {
+            ...prev.dailyMissions,
+            missions: nextMissions,
+          },
+        }
+        writeSaveData(next)
+        return next
+      })
+      if (claimedCoins > 0) {
+        engineRef.current?.playGarageUpgradeJuice()
+        cgHappytime()
+        showShareToast(`MISSION COMPLETE! +${claimedCoins} COINS`)
+      }
+    },
+    [showShareToast],
+  )
+
+  const handleClaimDailyChest = useCallback(() => {
+    let didClaim = false
+    setSaveData((rawPrev) => {
+      const prev = syncDailyState(rawPrev)
+      if (!isDailyChestReady(prev.dailyMissions)) return prev
+      didClaim = true
+      const next: SaveData = {
+        ...prev,
+        totalCoins: prev.totalCoins + DAILY_CHEST_BONUS,
+        dailyMissions: {
+          ...prev.dailyMissions,
+          chestClaimed: true,
+        },
+      }
+      writeSaveData(next)
+      return next
+    })
+    if (didClaim) {
+      engineRef.current?.playStarStampSound()
+      cgHappytime()
+      showShareToast(`DAILY CHEST OPENED! +${DAILY_CHEST_BONUS} COINS!`)
+    }
+  }, [showShareToast])
 
   const handleUnlockTrack = useCallback((trackId: string, cost: number) => {
     setSaveData((prev) => {
@@ -1141,15 +1377,20 @@ export function App() {
             activeTrackId={activeTrackId}
             selectedCarId={saveData.selectedCarId}
             handlingMode={saveData.handlingMode}
+            singlePlayerMode={singlePlayerMode}
+            saveData={saveData}
             racerName={saveData.racerName}
             totalCoins={saveData.totalCoins}
             totalStars={totalStars}
             hasAffordableUpgradeOrCar={hasAffordableUpgradeOrCar}
             isMuted={telemetry.isMuted}
             onPlay={handlePlay}
+            onSelectSinglePlayerMode={handleSelectSinglePlayerMode}
             onOpenTracks={handleOpenTracks}
             onOpenGarage={handleOpenGarage}
             onOpenMultiplayer={handleOpenMultiplayer}
+            onOpenDaily={handleOpenDaily}
+            onClaimDailyStreak={handleClaimDailyStreak}
             onSelectMode={handleSelectMode}
             onChangeRacerName={handleChangeRacerName}
             onToggleMute={handleToggleMute}
@@ -1194,6 +1435,16 @@ export function App() {
         />
       )}
 
+      {uiOverlay === 'DAILY' && (
+        <DailyModal
+          saveData={saveData}
+          onClaimStreak={handleClaimDailyStreak}
+          onClaimMission={handleClaimMission}
+          onClaimChest={handleClaimDailyChest}
+          onClose={() => setUiOverlay('NONE')}
+        />
+      )}
+
       {uiOverlay === 'GARAGE' && (
         <GarageModal
           previewCarId={previewCarId}
@@ -1207,7 +1458,8 @@ export function App() {
           onEquipCar={handleEquipCar}
           onUnlockCar={handleUnlockCar}
           onUpgradeCar={handleUpgradeCar}
-          onToggleGoldFinish={handleToggleGoldFinish}
+          onSelectPaint={handleSelectPaint}
+          onToggleProSpec={handleToggleProSpec}
           onBack={handleCloseGarage}
         />
       )}
@@ -1215,8 +1467,12 @@ export function App() {
       {telemetry.phase === 'FINISHED' && !isMultiplayerActive && (
         <FinishOverlay
           telemetry={telemetry}
+          saveData={saveData}
           medal={finishResult.medal}
           isNewBest={finishResult.isNewBest}
+          isEndless={finishResult.isEndless}
+          endlessCheckpoints={finishResult.endlessCheckpoints}
+          isNewBestEndless={finishResult.isNewBestEndless}
           unlockedNextTrackId={finishResult.unlockedNextTrackId}
           activeChallenge={activeChallenge}
           comboScore={finishResult.comboScore}
@@ -1238,6 +1494,9 @@ export function App() {
           onDoubleCoinsRewarded={(baseCoins) => {
             void handleDoubleCoinsRewarded(baseCoins)
           }}
+          onClaimDailyStreak={handleClaimDailyStreak}
+          onClaimMission={handleClaimMission}
+          onClaimChest={handleClaimDailyChest}
           onSelectSinglePlayerMode={handleSelectSinglePlayerMode}
           onShareChallenge={handleShareFinishChallenge}
           onNextTrack={(id) => {

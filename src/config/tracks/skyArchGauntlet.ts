@@ -122,7 +122,7 @@ export const SKY_ARCH_GAUNTLET_TRACK: TrackDefinition = {
   },
   driftMasterScore: 4200,
   unlocksAfterTrackId: 'glacier-ridge',
-  unlockCost: 150,
+  unlockCost: 350,
   skyTop: '#7DD3FC',
   skyHorizon: '#E0F2FE',
   fogColor: '#CBEFFC',

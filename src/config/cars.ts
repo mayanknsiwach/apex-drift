@@ -3,9 +3,44 @@ import type {
   CarId,
   CarModifiers,
   CarUpgradeLevels,
+  PaintId,
   SaveData,
   UpgradeCategory,
 } from '../types/game'
+
+export interface PaintDefinition {
+  id: PaintId
+  name: string
+  swatchBg: string
+  unlockSource: string
+}
+
+export const PAINT_CATALOG: ReadonlyArray<PaintDefinition> = [
+  {
+    id: 'stock',
+    name: 'FACTORY',
+    swatchBg: 'linear-gradient(135deg, #f97316, #fb923c)',
+    unlockSource: 'Starter',
+  },
+  {
+    id: 'sunset-metallic',
+    name: 'SUNSET METALLIC',
+    swatchBg: 'linear-gradient(135deg, #fb7185, #ea580c)',
+    unlockSource: 'Day 3 Streak',
+  },
+  {
+    id: 'glacier-chrome',
+    name: 'GLACIER CHROME',
+    swatchBg: 'linear-gradient(135deg, #f8fafc, #7dd3fc)',
+    unlockSource: 'Day 5 Streak',
+  },
+  {
+    id: 'apex-gold',
+    name: 'APEX GOLD',
+    swatchBg: 'linear-gradient(135deg, #fde047, #f59e0b 60%, #b45309)',
+    unlockSource: '15 ★ Mastery',
+  },
+]
 
 export const MAX_UPGRADE_LEVEL = 4
 export const UPGRADE_COSTS: ReadonlyArray<number> = [35, 75, 140, 240]
@@ -121,6 +156,7 @@ export function getEffectiveCarModifiers(
   carId: CarId,
   upgrades: CarUpgradeLevels | undefined,
   isMultiplayer: boolean,
+  useProSpec = false,
 ): CarModifiers {
   const base = getCarDefinition(carId).modifiers
   if (isMultiplayer || !upgrades) {
@@ -129,14 +165,15 @@ export function getEffectiveCarModifiers(
   const eng = Math.max(0, Math.min(MAX_UPGRADE_LEVEL, Math.floor(upgrades.engine)))
   const tir = Math.max(0, Math.min(MAX_UPGRADE_LEVEL, Math.floor(upgrades.tires)))
   const tur = Math.max(0, Math.min(MAX_UPGRADE_LEVEL, Math.floor(upgrades.turbo)))
+  const proMult = useProSpec ? 1.05 : 1.0
 
   return {
-    speedMult: base.speedMult * (1 + eng * 0.035),
+    speedMult: base.speedMult * (1 + eng * 0.035) * proMult,
     boostSpeedMult: base.boostSpeedMult,
-    accelMult: base.accelMult * (1 + eng * 0.05),
+    accelMult: base.accelMult * (1 + eng * 0.05) * proMult,
     turnMult: base.turnMult,
     tireGripMult: base.tireGripMult * (1 + tir * 0.04),
-    boostChargeMult: base.boostChargeMult * (1 + tur * 0.1),
+    boostChargeMult: base.boostChargeMult * (1 + tur * 0.1) * proMult,
     boostDurationMult: base.boostDurationMult * (1 + tur * 0.08),
     lowGripMitigation: base.lowGripMitigation,
   }

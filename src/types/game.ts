@@ -2,7 +2,45 @@ import type * as THREE from 'three'
 
 export type HandlingMode = 'ARCADE' | 'PRO'
 
-export type SinglePlayerMode = 'RACE' | 'TIME_TRIAL'
+export type SinglePlayerMode = 'RACE' | 'ENDLESS' | 'TIME_TRIAL'
+
+export type PaintId = 'stock' | 'sunset-metallic' | 'glacier-chrome' | 'apex-gold'
+
+export type DailyRewardType = 'coins' | 'paint' | 'proSpec'
+
+export type DailyMissionMetric =
+  | 'drift_score'
+  | 'smash_props'
+  | 'boost_pads'
+  | 'win_races'
+  | 'combo_4x'
+  | 'endless_cps'
+  | 'finish_races'
+  | 'overtake_ai'
+
+export interface DailyMissionState {
+  id: DailyMissionMetric
+  label: string
+  target: number
+  rewardCoins: number
+  progress: number
+  claimed: boolean
+}
+
+export interface DailyMissionsRecord {
+  date: string
+  missions: DailyMissionState[]
+  chestClaimed: boolean
+}
+
+export interface EndlessTelemetry {
+  active: boolean
+  timeRemaining: number
+  checkpointsCleared: number
+  bestScore: number
+  bestCheckpoints: number
+  loopNumber: number
+}
 
 export type PropKind = 'CONE' | 'BARRIER' | 'CRATE' | 'BARREL' | 'ICE_CRYSTAL'
 
@@ -183,6 +221,17 @@ export interface SaveData {
   goldFinishUnlocked: boolean
   useGoldFinish: boolean
   hasCompletedOnboarding: boolean
+  dailyStreak: number
+  lastLoginDate: string | null
+  claimedToday: boolean
+  dailyMissions: DailyMissionsRecord
+  unlockedPaints: PaintId[]
+  equippedPaint: PaintId
+  proSpecUnlocked: boolean
+  useProSpec: boolean
+  endlessBestScore: number
+  endlessBestCheckpoints: number
+  totalRacesCompleted: number
 }
 
 export interface InputState {
@@ -328,6 +377,7 @@ export interface EngineEventCallbacks {
   onLanding?: (position: THREE.Vector3, impactSpeed: number) => void
   onWaterSplash?: (position: THREE.Vector3) => void
   onDriftComboUp?: (level: number) => void
+  onEndlessLoopWrap?: () => void
   onFinish?: (medal: MedalTier, finishTime: number, trackId: string) => void
 }
 
@@ -439,5 +489,6 @@ export interface HudTelemetry {
   isAiRaceActive: boolean
   raceStandings: RaceStandingEntry[]
   localRaceRank: number
+  endless: EndlessTelemetry | null
   multiplayer: MultiplayerTelemetry | null
 }
