@@ -215,14 +215,14 @@ export class TrackFeatures {
         const mesh = new THREE.Group()
         if (kind === 'CONE') {
           const body = new THREE.Mesh(coneBodyGeo, orangeMat)
-          body.castShadow = true
+          body.castShadow = false
           const stripe = new THREE.Mesh(coneStripeGeo, whiteMat)
           const base = new THREE.Mesh(coneBaseGeo, darkMat)
-          base.castShadow = true
+          base.castShadow = false
           mesh.add(base, body, stripe)
         } else if (kind === 'BARRIER') {
           const board = new THREE.Mesh(barrierBoardGeo, orangeMat)
-          board.castShadow = true
+          board.castShadow = false
           const stripeL = new THREE.Mesh(barrierStripeGeo, whiteMat)
           stripeL.position.x = -0.58
           const stripeR = new THREE.Mesh(barrierStripeGeo, whiteMat)
@@ -234,7 +234,7 @@ export class TrackFeatures {
           mesh.add(board, stripeL, stripeR, legL, legR)
         } else if (kind === 'CRATE') {
           const body = new THREE.Mesh(crateGeo, crateMat)
-          body.castShadow = true
+          body.castShadow = false
           const trimTop = new THREE.Mesh(crateTrimGeo, crateTrimMat)
           trimTop.position.y = 0.25
           const trimBot = new THREE.Mesh(crateTrimGeo, crateTrimMat)
@@ -242,12 +242,12 @@ export class TrackFeatures {
           mesh.add(body, trimTop, trimBot)
         } else if (kind === 'BARREL') {
           const body = new THREE.Mesh(barrelGeo, barrelMat)
-          body.castShadow = true
+          body.castShadow = false
           const band = new THREE.Mesh(barrelStripeGeo, whiteMat)
           mesh.add(body, band)
         } else {
           const mainSpike = new THREE.Mesh(crystalGeo, iceCrystalMat)
-          mainSpike.castShadow = true
+          mainSpike.castShadow = false
           const sideA = new THREE.Mesh(crystalSmallGeo, iceCrystalMat)
           sideA.position.set(-0.42, 0, 0.22)
           sideA.rotation.z = 0.28

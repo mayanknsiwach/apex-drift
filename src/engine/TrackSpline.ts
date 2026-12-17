@@ -55,6 +55,29 @@ export class TrackSpline {
   public readonly totalLength: number
   public readonly checkpointSampleIndices: number[]
 
+  private readonly queryTangent = new THREE.Vector3()
+  private readonly queryRight = new THREE.Vector3()
+  private readonly queryClosest = new THREE.Vector3()
+  private readonly queryScratch = {
+    sampleIndex: 0,
+    sectionId: 0,
+    surface: 'LIMESTONE' as SurfaceType,
+    roadY: 0,
+    signedLateralOffset: 0,
+    progress: 0,
+    width: 18,
+    isOnBoostPad: false,
+    isOnJumpRamp: false,
+    isOverWaterGap: false,
+    hasLeftRail: false,
+    hasRightRail: false,
+    isBeyondTrackEnds: false,
+    tangent: null as unknown as THREE.Vector3,
+    right: null as unknown as THREE.Vector3,
+    closestPoint: null as unknown as THREE.Vector3,
+    distSq: 0,
+  }
+
   constructor(definition: TrackDefinition) {
     this.definition = definition
 
@@ -364,11 +387,11 @@ export class TrackSpline {
     const distance = s0.distance + (s1.distance - s0.distance) * bestSegT
     const progress = this.totalLength > 0 ? distance / this.totalLength : 0
 
-    const tangent = new THREE.Vector3()
+    const tangent = this.queryTangent
       .copy(s0.tangent)
       .lerp(s1.tangent, bestSegT)
       .normalize()
-    const right = new THREE.Vector3().crossVectors(tangent, WORLD_UP).normalize()
+    const right = this.queryRight.crossVectors(tangent, WORLD_UP).normalize()
 
     const signedLateralOffset =
       (x - bestClosestX) * right.x + (z - bestClosestZ) * right.z
@@ -411,24 +434,24 @@ export class TrackSpline {
       }
     }
 
-    return {
-      sampleIndex: bestSegT > 0.5 ? bestIdx + 1 : bestIdx,
-      sectionId: s0.sectionId,
-      surface: activeSample.surface,
-      roadY,
-      signedLateralOffset,
-      progress,
-      width,
-      isOnBoostPad,
-      isOnJumpRamp,
-      isOverWaterGap,
-      hasLeftRail: activeSample.hasLeftWall,
-      hasRightRail: activeSample.hasRightWall,
-      isBeyondTrackEnds,
-      tangent,
-      right,
-      closestPoint: new THREE.Vector3(bestClosestX, roadY, bestClosestZ),
-      distSq: bestDistSq,
-    }
+    const r = this.queryScratch
+    r.sampleIndex = bestSegT > 0.5 ? bestIdx + 1 : bestIdx
+    r.sectionId = s0.sectionId
+    r.surface = activeSample.surface
+    r.roadY = roadY
+    r.signedLateralOffset = signedLateralOffset
+    r.progress = progress
+    r.width = width
+    r.isOnBoostPad = isOnBoostPad
+    r.isOnJumpRamp = isOnJumpRamp
+    r.isOverWaterGap = isOverWaterGap
+    r.hasLeftRail = activeSample.hasLeftWall
+    r.hasRightRail = activeSample.hasRightWall
+    r.isBeyondTrackEnds = isBeyondTrackEnds
+    r.tangent = tangent
+    r.right = right
+    r.closestPoint = this.queryClosest.set(bestClosestX, roadY, bestClosestZ)
+    r.distSq = bestDistSq
+    return r
   }
 }

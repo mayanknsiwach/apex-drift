@@ -338,7 +338,7 @@ export class TrackBuilder {
 
   private static buildGroundPlane(center: THREE.Vector3, def: TrackDefinition) {
     const size = 2800
-    const segs = 76
+    const segs = 26
     const geo = new THREE.PlaneGeometry(size, size, segs, segs)
     geo.rotateX(-Math.PI / 2)
 
@@ -390,12 +390,12 @@ export class TrackBuilder {
 
     const mesh = new THREE.Mesh(geo, mat)
     mesh.position.set(center.x, 0, center.z)
-    mesh.receiveShadow = true
+    mesh.receiveShadow = false
 
     let lastWaveUpdate = -1
     const update = (elapsedTime: number) => {
       if (!def.isWaterGround) return
-      if (lastWaveUpdate >= 0 && elapsedTime - lastWaveUpdate < 0.032) {
+      if (lastWaveUpdate >= 0 && elapsedTime - lastWaveUpdate < 0.05) {
         return
       }
       lastWaveUpdate = elapsedTime
@@ -409,7 +409,6 @@ export class TrackBuilder {
         posAttr.setY(i, wave)
       }
       posAttr.needsUpdate = true
-      geo.computeVertexNormals()
     }
 
     return { mesh, geo, mat, update }
@@ -570,7 +569,7 @@ export class TrackBuilder {
       flatShading: true,
     })
     const deckMesh = new THREE.Mesh(deckGeo, deckMat)
-    deckMesh.castShadow = true
+    deckMesh.castShadow = false
     deckMesh.receiveShadow = true
 
     const stripeGeo = buildGeometry(stripePos, stripeNorm, stripeCol)
@@ -683,7 +682,7 @@ export class TrackBuilder {
     })
     const mesh = new THREE.Mesh(geo, mat)
     mesh.receiveShadow = true
-    mesh.castShadow = true
+    mesh.castShadow = false
     return { mesh, geo, mat }
   }
 
@@ -718,8 +717,8 @@ export class TrackBuilder {
       flatShading: true,
     })
     const pierMesh = new THREE.InstancedMesh(pierGeo, pierMat, pierIndices.length)
-    pierMesh.castShadow = true
-    pierMesh.receiveShadow = true
+    pierMesh.castShadow = false
+    pierMesh.receiveShadow = false
 
     const collarGeo = new THREE.BoxGeometry(1, 1, 1)
     const collarMat = new THREE.MeshStandardMaterial({
@@ -830,8 +829,8 @@ export class TrackBuilder {
       flatShading: true,
     })
     const archMesh = new THREE.Mesh(archGeo, archMat)
-    archMesh.castShadow = true
-    archMesh.receiveShadow = true
+    archMesh.castShadow = false
+    archMesh.receiveShadow = false
 
     return [
       { mesh: pierMesh, geo: pierGeo, mat: pierMat },
@@ -1102,7 +1101,7 @@ export class TrackBuilder {
         isLeftTurn ? leftMaterials : rightMaterials,
       )
       board.position.set(0, 0.65, 0)
-      board.castShadow = true
+      board.castShadow = false
 
       const leftPost = new THREE.Mesh(postGeo, postMat)
       leftPost.position.set(-0.85, -0.25, 0)
@@ -1240,26 +1239,26 @@ export class TrackBuilder {
         const baseMesa = new THREE.Mesh(mesaGeo, canyonMesaMat)
         baseMesa.position.set(0, c.h * 0.36 - 1.5, 0)
         baseMesa.scale.set(c.r * 0.82, c.h * 0.72, c.r * 0.72)
-        baseMesa.receiveShadow = true
+        baseMesa.receiveShadow = false
         item.add(baseMesa)
 
         const topMesa = new THREE.Mesh(mesaGeo, canyonCapMat)
         topMesa.position.set(c.r * 0.14, c.h * 0.62 - 1.5, -c.r * 0.08)
         topMesa.scale.set(c.r * 0.48, c.h * 0.42, c.r * 0.44)
-        topMesa.receiveShadow = true
+        topMesa.receiveShadow = false
         item.add(topMesa)
       } else if (clusterEnv === 'GLACIER') {
         // Snow-capped alpine mountain peak + dark-green pine tree clusters
         const mountain = new THREE.Mesh(rockGeo, alpineRockMat)
         mountain.position.set(0, c.h * 0.25 - 2.0, 0)
         mountain.scale.set(c.r * 0.84, c.h * 0.72, c.r * 0.74)
-        mountain.receiveShadow = true
+        mountain.receiveShadow = false
         item.add(mountain)
 
         const snowSlope = new THREE.Mesh(rockGeo, snowCapMat)
         snowSlope.position.set(-c.r * 0.08, c.h * 0.48 - 1.5, c.r * 0.06)
         snowSlope.scale.set(c.r * 0.56, c.h * 0.45, c.r * 0.52)
-        snowSlope.receiveShadow = true
+        snowSlope.receiveShadow = false
         item.add(snowSlope)
 
         // Add low-poly alpine pine clusters around the base shoulder
@@ -1282,14 +1281,14 @@ export class TrackBuilder {
         mainRock.position.set(0, c.h * 0.16 - 2.0, 0)
         mainRock.scale.set(c.r * 0.86, c.h * 0.56, c.r * 0.74)
         mainRock.rotation.set(0.08, 0.4, -0.06)
-        mainRock.receiveShadow = true
+        mainRock.receiveShadow = false
         item.add(mainRock)
 
         const shoulderRock = new THREE.Mesh(rockGeo, coastalRockAltMat)
         shoulderRock.position.set(c.r * 0.26, c.h * 0.28 - 2.0, -c.r * 0.12)
         shoulderRock.scale.set(c.r * 0.52, c.h * 0.62, c.r * 0.48)
         shoulderRock.rotation.set(-0.1, 1.1, 0.12)
-        shoulderRock.receiveShadow = true
+        shoulderRock.receiveShadow = false
         item.add(shoulderRock)
 
         if (c.r > 22) {
@@ -1297,7 +1296,7 @@ export class TrackBuilder {
           greenMound.position.set(-c.r * 0.14, c.h * 0.44 - 2.0, c.r * 0.1)
           greenMound.scale.set(c.r * 0.58, c.h * 0.3, c.r * 0.5)
           greenMound.rotation.set(0.05, 0.7, -0.04)
-          greenMound.receiveShadow = true
+          greenMound.receiveShadow = false
           item.add(greenMound)
         }
       }
@@ -1404,7 +1403,7 @@ export class TrackBuilder {
         container.position.set(cPos.x, cPos.y + 0.8, cPos.z)
         container.scale.set(3.0, 2.8, 7.2)
         container.rotation.y = yaw
-        container.castShadow = true
+        container.castShadow = false
         group.add(container)
 
         // Overhead steel port gantry every second harbor landmark

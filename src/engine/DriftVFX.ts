@@ -76,6 +76,13 @@ export class DriftVFX {
   private readonly sparkTarget = new THREE.Vector3()
   private tailSparkTimer = 0
   private iceSprayTimer = 0
+  private readonly tmpLeftCenter = new THREE.Vector3()
+  private readonly tmpRightCenter = new THREE.Vector3()
+  private readonly tmpCurrLA = new THREE.Vector3()
+  private readonly tmpCurrLB = new THREE.Vector3()
+  private readonly tmpCurrRA = new THREE.Vector3()
+  private readonly tmpCurrRB = new THREE.Vector3()
+  private readonly tmpColor = new THREE.Color()
 
   // Smashable prop debris shard pool (80 low-poly color-matched shards)
   private readonly debrisMesh: THREE.InstancedMesh
@@ -410,7 +417,7 @@ export class DriftVFX {
     carVz: number,
     colorHex: string,
   ): void {
-    const col = new THREE.Color(colorHex)
+    this.tmpColor.set(colorHex)
     const count = 7
     for (let i = 0; i < count; i++) {
       const idx = this.debrisHead
@@ -426,7 +433,7 @@ export class DriftVFX {
       d.vz = carVz * 0.65 + Math.sin(angle) * (4.5 + Math.random() * 4.5)
       d.age = 0
       d.life = 0.52 + Math.random() * 0.25
-      this.debrisMesh.setColorAt(idx, col)
+      this.debrisMesh.setColorAt(idx, this.tmpColor)
     }
     if (this.debrisMesh.instanceColor) {
       this.debrisMesh.instanceColor.needsUpdate = true
@@ -533,12 +540,12 @@ export class DriftVFX {
     const rearCenterZ = car.z - fwdZ * 1.28
     const tireY = car.y + 0.055
 
-    const leftCenter = new THREE.Vector3(
+    const leftCenter = this.tmpLeftCenter.set(
       rearCenterX - rightX * 0.96,
       tireY,
       rearCenterZ - rightZ * 0.96,
     )
-    const rightCenter = new THREE.Vector3(
+    const rightCenter = this.tmpRightCenter.set(
       rearCenterX + rightX * 0.96,
       tireY,
       rearCenterZ + rightZ * 0.96,
@@ -562,22 +569,22 @@ export class DriftVFX {
       const perpX = vLen > 1 ? -car.vz / vLen : rightX
       const perpZ = vLen > 1 ? car.vx / vLen : rightZ
 
-      const currLA = new THREE.Vector3(
+      const currLA = this.tmpCurrLA.set(
         leftCenter.x - perpX * hw,
         tireY,
         leftCenter.z - perpZ * hw,
       )
-      const currLB = new THREE.Vector3(
+      const currLB = this.tmpCurrLB.set(
         leftCenter.x + perpX * hw,
         tireY,
         leftCenter.z + perpZ * hw,
       )
-      const currRA = new THREE.Vector3(
+      const currRA = this.tmpCurrRA.set(
         rightCenter.x - perpX * hw,
         tireY,
         rightCenter.z - perpZ * hw,
       )
-      const currRB = new THREE.Vector3(
+      const currRB = this.tmpCurrRB.set(
         rightCenter.x + perpX * hw,
         tireY,
         rightCenter.z + perpZ * hw,
@@ -726,9 +733,11 @@ export class DriftVFX {
     }
 
     // 5. Update active puffs
+    let puffsDirty = false
     for (let i = 0; i < MAX_PUFFS; i++) {
       const p = this.puffs[i]
       if (!p.active) continue
+      puffsDirty = true
 
       p.age += dt
       if (p.age >= p.life) {
@@ -759,7 +768,9 @@ export class DriftVFX {
       this.dummy.updateMatrix()
       this.puffMesh.setMatrixAt(i, this.dummy.matrix)
     }
-    this.puffMesh.instanceMatrix.needsUpdate = true
+    if (puffsDirty) {
+      this.puffMesh.instanceMatrix.needsUpdate = true
+    }
 
     // 6. Update Curb-Scrape Sparks
     let sparksDirty = false
@@ -932,8 +943,8 @@ export class DriftVFX {
     p.life = life
     p.baseScale = baseScale
 
-    const col = new THREE.Color(colorHex)
-    this.puffMesh.setColorAt(idx, col)
+    this.tmpColor.set(colorHex)
+    this.puffMesh.setColorAt(idx, this.tmpColor)
     if (this.puffMesh.instanceColor) {
       this.puffMesh.instanceColor.needsUpdate = true
     }

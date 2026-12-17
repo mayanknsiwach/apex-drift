@@ -48,7 +48,7 @@ import { TrackFeatures } from './TrackFeatures'
 import { TrackSpline } from './TrackSpline'
 
 const SPEED_TO_KMH = 3.6
-const TELEMETRY_INTERVAL = 0.05 // ~20 Hz throttled React HUD updates
+const TELEMETRY_INTERVAL = 0.09 // ~11 Hz throttled React HUD updates
 
 export interface GameEngineHooks {
   onTelemetry: (telemetry: HudTelemetry) => void
@@ -179,10 +179,10 @@ export class GameEngine {
       antialias: true,
       powerPreference: 'high-performance',
     })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
     this.renderer.setSize(width, height)
     this.renderer.shadowMap.enabled = true
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    this.renderer.shadowMap.type = THREE.PCFShadowMap
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
     this.renderer.toneMappingExposure = 1.06
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
@@ -196,10 +196,10 @@ export class GameEngine {
 
     this.sunLight = new THREE.DirectionalLight('#FFF8E7', 2.05)
     this.sunLight.castShadow = true
-    this.sunLight.shadow.mapSize.set(2048, 2048)
+    this.sunLight.shadow.mapSize.set(1024, 1024)
     this.sunLight.shadow.camera.near = 10
     this.sunLight.shadow.camera.far = 260
-    const shadowExtent = 62
+    const shadowExtent = 46
     this.sunLight.shadow.camera.left = -shadowExtent
     this.sunLight.shadow.camera.right = shadowExtent
     this.sunLight.shadow.camera.top = shadowExtent
@@ -1063,12 +1063,20 @@ export class GameEngine {
       this.spCountdownTimer = 1.2
       this.spCountdownGoTimer = 0
       this.spCountdownText = 'READY'
-      this.audio.playCountdownBeep(false)
+      try {
+        this.audio.playCountdownBeep(false)
+      } catch {
+        // Never allow audio initialization issues to block countdown startup
+      }
     } else {
       this.spCountdownTimer = 0
       this.spCountdownGoTimer = 0
       this.spCountdownText = null
-      cgGameplayStart()
+      try {
+        cgGameplayStart()
+      } catch {
+        // Ignore SDK failure
+      }
     }
 
     this.carMesh.sync(this.physics.state, this.worldElapsed)
@@ -1108,7 +1116,7 @@ export class GameEngine {
     if (this.disposed) return
     const width = Math.max(1, this.container.clientWidth)
     const height = Math.max(1, this.container.clientHeight)
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
     this.renderer.setSize(width, height)
     this.cameraRig.setAspect(width / height)
   }
@@ -1124,7 +1132,7 @@ export class GameEngine {
     this.lastFrameMs = performance.now()
     const tick = (nowMs: number) => {
       if (this.disposed) return
-      const frameDt = Math.min(0.1, Math.max(0, (nowMs - this.lastFrameMs) / 1000))
+      const frameDt = Math.min(0.05, Math.max(0, (nowMs - this.lastFrameMs) / 1000))
       this.lastFrameMs = nowMs
 
       if (!this.isPaused && !this.isAdPaused) {
@@ -1187,8 +1195,16 @@ export class GameEngine {
             if (this.spCountdownTimer <= 0) {
               this.spCountdownText = 'GO!'
               this.spCountdownGoTimer = 0.6
-              this.audio.playCountdownBeep(true)
-              cgGameplayStart()
+              try {
+                this.audio.playCountdownBeep(true)
+              } catch {
+                // Never allow muted/suspended WebAudio to stall GO! transition
+              }
+              try {
+                cgGameplayStart()
+              } catch {
+                // Ignore SDK failure
+              }
               this.emitTelemetry()
             }
           } else if (this.spCountdownGoTimer > 0) {
@@ -1389,10 +1405,12 @@ export class GameEngine {
         this.updateSunFollow()
         this.cameraRig.update(this.physics.state, this.phase, frameDt, this.worldElapsed)
 
-        this.telemetryTimer += frameDt
-        if (this.telemetryTimer >= TELEMETRY_INTERVAL) {
-          this.telemetryTimer = 0
-          this.emitTelemetry()
+        if (isRacing || isMultiplayer) {
+          this.telemetryTimer += frameDt
+          if (this.telemetryTimer >= TELEMETRY_INTERVAL) {
+            this.telemetryTimer = 0
+            this.emitTelemetry()
+          }
         }
       } else {
         this.audio.updateContinuous(this.physics.state, this.phase)

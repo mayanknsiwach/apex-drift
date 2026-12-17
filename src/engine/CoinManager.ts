@@ -50,7 +50,7 @@ export class CoinManager {
 
       const mesh = new THREE.Group()
       const outer = new THREE.Mesh(outerGeo, goldMat)
-      outer.castShadow = true
+      outer.castShadow = false
       const inner = new THREE.Mesh(innerGeo, highlightMat)
       mesh.add(outer, inner)
       mesh.position.copy(worldPos)

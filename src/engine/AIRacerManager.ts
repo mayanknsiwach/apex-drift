@@ -150,6 +150,7 @@ export class AIRacerManager {
   private readonly aheadPos = new THREE.Vector3()
   private readonly aheadTan = new THREE.Vector3()
   private readonly aheadRight = new THREE.Vector3()
+  private readonly overtakePos = new THREE.Vector3()
   private visible = false
 
   constructor() {
@@ -408,7 +409,8 @@ export class AIRacerManager {
             a.wasAheadOfPlayer = false
             if (a.overtakeCooldown <= 0) {
               a.overtakeCooldown = 3.0
-              onOvertake(a.preset.name, a.worldPos.clone())
+              this.overtakePos.copy(a.worldPos)
+              onOvertake(a.preset.name, this.overtakePos)
             }
           }
         }
