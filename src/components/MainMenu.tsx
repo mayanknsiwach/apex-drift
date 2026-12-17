@@ -9,6 +9,8 @@ interface MainMenuProps {
   handlingMode: HandlingMode
   racerName: string
   totalCoins: number
+  totalStars: number
+  hasAffordableUpgradeOrCar: boolean
   isMuted: boolean
   onPlay: () => void
   onOpenTracks: () => void
@@ -25,6 +27,8 @@ export function MainMenu({
   handlingMode,
   racerName,
   totalCoins,
+  totalStars,
+  hasAffordableUpgradeOrCar,
   isMuted,
   onPlay,
   onOpenTracks,
@@ -86,9 +90,14 @@ export function MainMenu({
 
       {/* Left-aligned clean daylight menu card leaving live 3D viaduct & car prominent */}
       <div className="title-card">
-        <span className="overlay-eyebrow">
-          TRACK {track.number} · {track.isMixedSurface ? 'MIXED TERRAIN' : surface.name}
-        </span>
+        <div className="title-card-top-row">
+          <span className="overlay-eyebrow">
+            TRACK {track.number} · {track.isMixedSurface ? 'MIXED TERRAIN' : surface.name}
+          </span>
+          <span className="stars-summary-badge" aria-label={`Mastery stars ${totalStars} of 15`}>
+            ★ {totalStars} / 15
+          </span>
+        </div>
         <h1 className="title-logo">APEX DRIFT</h1>
         <p className="title-active-meta">
           <strong>{track.name}</strong> · {car.name}
@@ -103,8 +112,15 @@ export function MainMenu({
             <button type="button" className="secondary-btn" onClick={onOpenTracks}>
               TRACKS
             </button>
-            <button type="button" className="secondary-btn" onClick={onOpenGarage}>
-              GARAGE
+            <button
+              type="button"
+              className="secondary-btn secondary-btn--with-badge"
+              onClick={onOpenGarage}
+            >
+              <span>GARAGE</span>
+              {hasAffordableUpgradeOrCar && (
+                <span className="upgrade-notify-pill">UPGRADE!</span>
+              )}
             </button>
           </div>
 

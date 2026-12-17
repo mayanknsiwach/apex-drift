@@ -5,6 +5,7 @@ import type { CarState } from '../types/game'
 const MAX_SKID_SEGMENTS = 700
 const MAX_PUFFS = 128
 const MAX_SPARKS = 40
+const MAX_DEBRIS = 80
 const MAX_SPLASH_DROPS = 30
 const SKID_WIDTH = 0.38
 
@@ -73,6 +74,13 @@ export class DriftVFX {
   private readonly sparks: SparkParticle[] = []
   private sparkHead = 0
   private readonly sparkTarget = new THREE.Vector3()
+  private tailSparkTimer = 0
+  private iceSprayTimer = 0
+
+  // Smashable prop debris shard pool (80 low-poly color-matched shards)
+  private readonly debrisMesh: THREE.InstancedMesh
+  private readonly debris: SparkParticle[] = []
+  private debrisHead = 0
 
   // Ocean splash droplets pool (30 particles) + expanding white foam ring
   private readonly splashMesh: THREE.InstancedMesh
@@ -193,6 +201,38 @@ export class DriftVFX {
     this.group.add(this.sparkMesh)
     this.disposables.push(sparkGeo, sparkMat)
 
+    // 3B. Pooled Color-Matched Smashable Prop Debris Shards (80 shards)
+    const debrisGeo = new THREE.DodecahedronGeometry(0.22, 0)
+    const debrisMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.72,
+      flatShading: true,
+    })
+    this.debrisMesh = new THREE.InstancedMesh(debrisGeo, debrisMat, MAX_DEBRIS)
+    this.debrisMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    this.debrisMesh.frustumCulled = false
+
+    for (let i = 0; i < MAX_DEBRIS; i++) {
+      this.debris.push({
+        active: false,
+        x: 0,
+        y: -100,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        life: 0.55,
+      })
+      this.dummy.position.set(0, -100, 0)
+      this.dummy.scale.setScalar(0.001)
+      this.dummy.updateMatrix()
+      this.debrisMesh.setMatrixAt(i, this.dummy.matrix)
+      this.debrisMesh.setColorAt(i, initColor)
+    }
+    this.group.add(this.debrisMesh)
+    this.disposables.push(debrisGeo, debrisMat)
+
     // 4. Ocean Splash Burst (30 low-poly droplet cubes + expanding foam ring)
     const dropGeo = new THREE.BoxGeometry(0.36, 0.36, 0.36)
     const dropMat = new THREE.MeshStandardMaterial({
@@ -298,6 +338,12 @@ export class DriftVFX {
     }
     this.sparkMesh.instanceMatrix.needsUpdate = true
 
+    for (let i = 0; i < MAX_DEBRIS; i++) {
+      this.debris[i].active = false
+      this.debrisMesh.setMatrixAt(i, this.dummy.matrix)
+    }
+    this.debrisMesh.instanceMatrix.needsUpdate = true
+
     for (let i = 0; i < MAX_SPLASH_DROPS; i++) {
       this.splashDrops[i].active = false
       this.splashMesh.setMatrixAt(i, this.dummy.matrix)
@@ -308,8 +354,11 @@ export class DriftVFX {
     this.foamRing.visible = false
     this.puffHead = 0
     this.sparkHead = 0
+    this.debrisHead = 0
     this.driftPuffTimer = 0
     this.boostPuffTimer = 0
+    this.tailSparkTimer = 0
+    this.iceSprayTimer = 0
     this.tetherLine.visible = false
     this.tetherRing.visible = false
   }
@@ -352,6 +401,35 @@ export class DriftVFX {
       sp.vz = Math.sin(angle) * (4.2 + Math.random() * 2.5)
       sp.age = 0
       sp.life = 0.28 + Math.random() * 0.1
+    }
+  }
+
+  public spawnPropDebris(
+    pos: THREE.Vector3,
+    carVx: number,
+    carVz: number,
+    colorHex: string,
+  ): void {
+    const col = new THREE.Color(colorHex)
+    const count = 7
+    for (let i = 0; i < count; i++) {
+      const idx = this.debrisHead
+      this.debrisHead = (this.debrisHead + 1) % MAX_DEBRIS
+      const d = this.debris[idx]
+      const angle = (i / count) * Math.PI * 2 + Math.random() * 0.5
+      d.active = true
+      d.x = pos.x + (Math.random() - 0.5) * 0.55
+      d.y = pos.y + 0.45 + Math.random() * 0.35
+      d.z = pos.z + (Math.random() - 0.5) * 0.55
+      d.vx = carVx * 0.65 + Math.cos(angle) * (4.5 + Math.random() * 4.5)
+      d.vy = 5.5 + Math.random() * 6.5
+      d.vz = carVz * 0.65 + Math.sin(angle) * (4.5 + Math.random() * 4.5)
+      d.age = 0
+      d.life = 0.52 + Math.random() * 0.25
+      this.debrisMesh.setColorAt(idx, col)
+    }
+    if (this.debrisMesh.instanceColor) {
+      this.debrisMesh.instanceColor.needsUpdate = true
     }
   }
 
@@ -528,36 +606,100 @@ export class DriftVFX {
       this.hasPrevTires = false
     }
 
-    // 3. Surface-calibrated Tire-Smoke / Dust / Snow Puffs on Normal Turns
+    // 3. Surface-calibrated Tire-Smoke / Thick Dirt Plumes / Ice Snow Spray
     if (isCornerDrifting) {
+      const isDirt = car.activeSurface === 'DIRT'
+      const isIce = surfProfile.iceSpray || car.isOnIcePatch
+      const interval = isDirt ? 0.032 : 0.042
+      const puffScale = isDirt ? 1.38 : isIce ? 1.12 : 1.05
+      const puffLife = isDirt ? 0.72 : 0.62
+
       this.driftPuffTimer += dt
-      while (this.driftPuffTimer >= 0.042) {
-        this.driftPuffTimer -= 0.042
+      while (this.driftPuffTimer >= interval) {
+        this.driftPuffTimer -= interval
         this.spawnPuff(
           leftCenter.x,
           tireY + 0.24,
           leftCenter.z,
-          -car.vx * 0.12 + (Math.random() - 0.5) * 2.0,
-          1.5 + Math.random() * 1.1,
-          -car.vz * 0.12 + (Math.random() - 0.5) * 2.0,
+          -car.vx * 0.12 + (Math.random() - 0.5) * 2.2,
+          1.5 + Math.random() * 1.2,
+          -car.vz * 0.12 + (Math.random() - 0.5) * 2.2,
           surfProfile.puffColor,
-          0.62,
-          1.05,
+          puffLife,
+          puffScale,
         )
         this.spawnPuff(
           rightCenter.x,
           tireY + 0.24,
           rightCenter.z,
-          -car.vx * 0.12 + (Math.random() - 0.5) * 2.0,
-          1.5 + Math.random() * 1.1,
-          -car.vz * 0.12 + (Math.random() - 0.5) * 2.0,
+          -car.vx * 0.12 + (Math.random() - 0.5) * 2.2,
+          1.5 + Math.random() * 1.2,
+          -car.vz * 0.12 + (Math.random() - 0.5) * 2.2,
           surfProfile.puffColor,
-          0.62,
-          1.05,
+          puffLife,
+          puffScale,
         )
       }
     } else {
       this.driftPuffTimer = 0
+    }
+
+    // 3B. Harbor Asphalt High-Speed Drift Tail Sparks
+    if (
+      isRacing &&
+      car.isGrounded &&
+      car.respawnTimer <= 0 &&
+      surfProfile.highSpeedSparks &&
+      car.isDrifting &&
+      car.speed > 26.5
+    ) {
+      this.tailSparkTimer += dt
+      while (this.tailSparkTimer >= 0.035) {
+        this.tailSparkTimer -= 0.035
+        const idx = this.sparkHead
+        this.sparkHead = (this.sparkHead + 1) % MAX_SPARKS
+        const sp = this.sparks[idx]
+        const side = idx % 2 === 0 ? -0.9 : 0.9
+        sp.active = true
+        sp.x = rearCenterX + rightX * side
+        sp.y = tireY + 0.15
+        sp.z = rearCenterZ + rightZ * side
+        sp.vx = -fwdX * 8.5 + (Math.random() - 0.5) * 4.5
+        sp.vy = 2.0 + Math.random() * 3.0
+        sp.vz = -fwdZ * 8.5 + (Math.random() - 0.5) * 4.5
+        sp.age = 0
+        sp.life = 0.22 + Math.random() * 0.1
+      }
+    } else {
+      this.tailSparkTimer = 0
+    }
+
+    // 3C. Alpine Ice & Ice Patch Spray Particles
+    if (
+      isRacing &&
+      car.isGrounded &&
+      car.respawnTimer <= 0 &&
+      car.speed > 12 &&
+      (surfProfile.iceSpray || car.isOnIcePatch) &&
+      (isCornerDrifting || car.isOnIcePatch)
+    ) {
+      this.iceSprayTimer += dt
+      while (this.iceSprayTimer >= 0.048) {
+        this.iceSprayTimer -= 0.048
+        this.spawnPuff(
+          leftCenter.x + (Math.random() - 0.5) * 0.4,
+          tireY + 0.2,
+          leftCenter.z + (Math.random() - 0.5) * 0.4,
+          -fwdX * 2.5 + (Math.random() - 0.5) * 3.5,
+          2.2 + Math.random() * 1.4,
+          -fwdZ * 2.5 + (Math.random() - 0.5) * 3.5,
+          car.isOnIcePatch ? '#BAE6FD' : '#FFFFFF',
+          0.44,
+          0.74,
+        )
+      }
+    } else {
+      this.iceSprayTimer = 0
     }
 
     // 4. Golden/Amber Exhaust Puffs during Turbo Boost / Boost Pads
@@ -653,6 +795,40 @@ export class DriftVFX {
     }
     if (sparksDirty) {
       this.sparkMesh.instanceMatrix.needsUpdate = true
+    }
+
+    // 6B. Update Smashable Prop Debris Shards
+    let debrisDirty = false
+    for (let i = 0; i < MAX_DEBRIS; i++) {
+      const d = this.debris[i]
+      if (!d.active) continue
+      debrisDirty = true
+
+      d.age += dt
+      if (d.age >= d.life) {
+        d.active = false
+        this.dummy.position.set(0, -100, 0)
+        this.dummy.rotation.set(0, 0, 0)
+        this.dummy.scale.setScalar(0.001)
+        this.dummy.updateMatrix()
+        this.debrisMesh.setMatrixAt(i, this.dummy.matrix)
+        continue
+      }
+
+      d.vy -= 26 * dt
+      d.x += d.vx * dt
+      d.y += d.vy * dt
+      d.z += d.vz * dt
+
+      const t = d.age / d.life
+      this.dummy.position.set(d.x, d.y, d.z)
+      this.dummy.rotation.set(d.age * 8.5, d.age * 6.5, d.age * 5.2)
+      this.dummy.scale.setScalar(Math.max(0.05, 1.15 - t * 0.9))
+      this.dummy.updateMatrix()
+      this.debrisMesh.setMatrixAt(i, this.dummy.matrix)
+    }
+    if (debrisDirty) {
+      this.debrisMesh.instanceMatrix.needsUpdate = true
     }
 
     // 7. Update Ocean Splash Droplets & Foam Ring

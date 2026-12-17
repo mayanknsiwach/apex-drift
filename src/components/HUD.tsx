@@ -48,6 +48,14 @@ export function HUD({
   const boostReady = telemetry.boostCharge >= 20 || telemetry.isBoosting
   const surface = getSurfaceProfile(telemetry.activeSurface)
   const mp = telemetry.multiplayer?.roomCode ? telemetry.multiplayer : null
+  const activeStandings = mp
+    ? mp.standings
+    : telemetry.isAiRaceActive && telemetry.raceStandings.length > 0
+      ? telemetry.raceStandings
+      : null
+  const activeRank = mp ? mp.localRank : telemetry.localRaceRank
+  const activeCountdown = mp?.countdownText ?? telemetry.countdownText
+  const combo = telemetry.combo
 
   const telemetryClass = hasTouchControls
     ? showTouchArrows && telemetry.handlingMode === 'PRO'
@@ -63,6 +71,9 @@ export function HUD({
     <>
       <div
         className={`splash-flash ${telemetry.isRespawning ? 'splash-flash--active' : ''}`}
+      />
+      <div
+        className={`speed-lines-flash ${telemetry.speedLinesActive ? 'speed-lines-flash--active' : ''}`}
       />
       <div className="hud-layer">
         <div className="hud-top-bar">
@@ -99,7 +110,7 @@ export function HUD({
               </div>
             </div>
 
-            {mp && (
+            {activeStandings && (
               <div
                 className={`hud-pill hud-mp-standings ${standingsExpanded ? 'hud-mp-standings--open' : ''}`}
                 onPointerDown={stopBtnPropagation}
@@ -115,7 +126,7 @@ export function HUD({
                   aria-expanded={standingsExpanded}
                 >
                   <span className="hud-mp-rank-value">
-                    {formatRankOrdinal(mp.localRank)} / {mp.standings.length}
+                    {formatRankOrdinal(activeRank)} / {activeStandings.length}
                   </span>
                   <span className="hud-mp-expand-caret" aria-hidden="true">
                     {standingsExpanded ? '▴' : '▾'}
@@ -123,22 +134,27 @@ export function HUD({
                 </button>
 
                 <div className="hud-mp-mini-list">
-                  {mp.standings.map((s) => (
-                    <div
-                      key={s.id}
-                      className={`hud-mp-mini-row ${s.id === mp.localPlayerId ? 'hud-mp-mini-row--you' : ''}`}
-                    >
-                      <span className="hud-mp-mini-rank">{s.rank}.</span>
-                      <span
-                        className="hud-mp-mini-dot"
-                        style={{ backgroundColor: s.colorHex }}
-                      />
-                      <span className="hud-mp-mini-name">{s.name}</span>
-                      <span className="hud-mp-mini-prog">
-                        {s.finished ? 'FIN' : `${Math.round(s.progress * 100)}%`}
-                      </span>
-                    </div>
-                  ))}
+                  {activeStandings.map((s) => {
+                    const isLocal = mp
+                      ? s.id === mp.localPlayerId
+                      : 'isPlayer' in s && s.isPlayer
+                    return (
+                      <div
+                        key={s.id}
+                        className={`hud-mp-mini-row ${isLocal ? 'hud-mp-mini-row--you' : ''}`}
+                      >
+                        <span className="hud-mp-mini-rank">{s.rank}.</span>
+                        <span
+                          className="hud-mp-mini-dot"
+                          style={{ backgroundColor: s.colorHex }}
+                        />
+                        <span className="hud-mp-mini-name">{s.name}</span>
+                        <span className="hud-mp-mini-prog">
+                          {s.finished ? 'FIN' : `${Math.round(s.progress * 100)}%`}
+                        </span>
+                      </div>
+                    )
+                  })}
                 </div>
               </div>
             )}
@@ -170,6 +186,32 @@ export function HUD({
               >
                 {formatSplitDelta(telemetry.splitDelta)}
               </div>
+            )}
+
+            {combo.unbankedPoints > 0 ? (
+              <div className="hud-combo-pill" aria-label="Active drift combo">
+                <div className="hud-combo-top">
+                  <span className="hud-combo-pts">
+                    +{combo.unbankedPoints.toLocaleString()}
+                  </span>
+                  <span className="hud-combo-mult">
+                    x{combo.multiplier}
+                    {combo.multiplier >= 5 ? ' MAX' : ''}
+                  </span>
+                </div>
+                <div className="hud-combo-bar-bg">
+                  <div
+                    className="hud-combo-bar-fill"
+                    style={{ width: `${Math.round(combo.graceRatio * 100)}%` }}
+                  />
+                </div>
+              </div>
+            ) : (
+              combo.totalBankedScore > 0 && (
+                <div className="hud-combo-banked-mini" aria-label="Banked drift score">
+                  DRIFT: {combo.totalBankedScore.toLocaleString()}
+                </div>
+              )
             )}
           </div>
 
@@ -287,17 +329,17 @@ export function HUD({
           </div>
         </div>
 
-        {/* Synchronized Multiplayer 3 - 2 - 1 - GO! Countdown Overlay */}
-        {mp?.countdownText && (
+        {/* Synchronized Multiplayer / AI Grid Countdown Overlay */}
+        {activeCountdown && (
           <div
             className="hud-countdown-overlay"
             aria-live="assertive"
             aria-label="Race start countdown"
           >
             <div
-              className={`hud-countdown-pill ${mp.countdownText === 'GO!' ? 'hud-countdown-pill--go' : ''}`}
+              className={`hud-countdown-pill ${activeCountdown === 'GO!' ? 'hud-countdown-pill--go' : ''}`}
             >
-              {mp.countdownText}
+              {activeCountdown}
             </div>
           </div>
         )}
@@ -315,6 +357,18 @@ export function HUD({
             ))}
           </div>
         )}
+
+        {/* Zero-friction First-Run Control Hint (fades smoothly after 1.5s steering) */}
+        <div
+          className={`hud-onboarding-wrap ${hasTouchControls ? 'hud-onboarding-wrap--mobile' : ''} ${telemetry.showOnboardingHint ? 'hud-onboarding-wrap--visible' : ''}`}
+          aria-hidden={!telemetry.showOnboardingHint}
+        >
+          <div className="hud-onboarding-pill">
+            {hasTouchControls
+              ? 'TOUCH & DRAG ANYWHERE TO DRIFT · TAP BOOST'
+              : 'HOLD MOUSE & DRAG (OR A / D) TO DRIFT · SHIFT FOR BOOST'}
+          </div>
+        </div>
 
         {/* Bottom-Right: Drift Combo, Boost Bar, Speedometer */}
         <div className={telemetryClass}>

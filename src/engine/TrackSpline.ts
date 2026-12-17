@@ -13,13 +13,20 @@ const OVERHANG_FORGIVENESS = 0.65
 const JUMP_RAMP_LENGTH = 24
 const OPEN_RAMP_WALL_LENGTH = 15
 
-function inRanges(ratio: number, ranges: ReadonlyArray<TrackRatioRange>): boolean {
+function findMatchingRange(
+  ratio: number,
+  ranges: ReadonlyArray<TrackRatioRange>,
+): TrackRatioRange | null {
   for (let i = 0; i < ranges.length; i++) {
     if (ratio >= ranges[i].startRatio && ratio <= ranges[i].endRatio) {
-      return true
+      return ranges[i]
     }
   }
-  return false
+  return null
+}
+
+function inRanges(ratio: number, ranges: ReadonlyArray<TrackRatioRange>): boolean {
+  return findMatchingRange(ratio, ranges) !== null
 }
 
 function smoothstep(t: number): number {
@@ -133,6 +140,7 @@ export class TrackSpline {
       const hasLeftWall = !isOpenRampEdge && !(noOuter && ts.innerCurbSide !== 'left')
       const hasRightWall = !isOpenRampEdge && !(noOuter && ts.innerCurbSide !== 'right')
       const surface = resolveSurfaceAtRatio(progress, definition)
+      const boostMatch = findMatchingRange(progress, definition.boostPads)
 
       return {
         index: idx,
@@ -147,7 +155,9 @@ export class TrackSpline {
         hasLeftWall,
         hasRightWall,
         innerCurbSide: ts.innerCurbSide,
-        isBoostPad: inRanges(progress, definition.boostPads),
+        isBoostPad: boostMatch !== null,
+        boostPadLateralRatio: boostMatch?.lateralRatio ?? 0,
+        boostPadWidthRatio: boostMatch?.widthRatio ?? 0.34,
         isJumpRamp,
       }
     })
@@ -202,6 +212,61 @@ export class TrackSpline {
       }
     }
     return this.samples[bestIdx]
+  }
+
+  public sampleAtDistance(
+    targetDist: number,
+    outPos: THREE.Vector3,
+    outTan: THREE.Vector3,
+    outRight: THREE.Vector3,
+  ): {
+    width: number
+    progress: number
+    surface: SurfaceType
+    innerCurbSide: CurbSide
+    isBoostPad: boolean
+    boostPadLateralRatio: number
+    isJumpRamp: boolean
+    sampleIndex: number
+  } {
+    const clamped = Math.max(0, Math.min(this.totalLength, targetDist))
+    let lo = 0
+    let hi = this.samples.length - 1
+    while (lo < hi - 1) {
+      const mid = (lo + hi) >> 1
+      if (this.samples[mid].distance <= clamped) lo = mid
+      else hi = mid
+    }
+    const a = this.samples[lo]
+    const b = this.samples[Math.min(this.samples.length - 1, lo + 1)]
+    const span = b.distance - a.distance
+    const sameSec = a.sectionId === b.sectionId
+    const t = sameSec && span > 1e-4 ? (clamped - a.distance) / span : 0
+
+    if (sameSec) {
+      outPos.lerpVectors(a.position, b.position, t)
+      outTan.lerpVectors(a.tangent, b.tangent, t).normalize()
+      outRight.lerpVectors(a.right, b.right, t).normalize()
+    } else {
+      // Ballistic-friendly arc across disconnected jump gaps
+      const gapT = span > 1e-4 ? Math.max(0, Math.min(1, (clamped - a.distance) / span)) : 0
+      outPos.lerpVectors(a.position, b.position, gapT)
+      outPos.y += Math.sin(gapT * Math.PI) * 3.1
+      outTan.lerpVectors(a.tangent, b.tangent, gapT).normalize()
+      outRight.lerpVectors(a.right, b.right, gapT).normalize()
+    }
+
+    const active = t > 0.5 ? b : a
+    return {
+      width: a.width + (b.width - a.width) * t,
+      progress: this.totalLength > 0 ? clamped / this.totalLength : 0,
+      surface: active.surface,
+      innerCurbSide: active.innerCurbSide,
+      isBoostPad: active.isBoostPad,
+      boostPadLateralRatio: active.boostPadLateralRatio,
+      isJumpRamp: active.isJumpRamp,
+      sampleIndex: t > 0.5 ? lo + 1 : lo,
+    }
   }
 
   public queryTrack(x: number, z: number, hintIndex = -1): TrackQueryResult {
@@ -309,8 +374,10 @@ export class TrackSpline {
       (x - bestClosestX) * right.x + (z - bestClosestZ) * right.z
 
     const activeSample = bestSegT > 0.5 ? s1 : s0
+    const padCenter = activeSample.boostPadLateralRatio * width * 0.5
+    const padHalfW = width * activeSample.boostPadWidthRatio
     const isOnBoostPad =
-      activeSample.isBoostPad && Math.abs(signedLateralOffset) <= width * 0.34
+      activeSample.isBoostPad && Math.abs(signedLateralOffset - padCenter) <= padHalfW
     const isOnJumpRamp = activeSample.isJumpRamp
 
     let isOverWaterGap = false

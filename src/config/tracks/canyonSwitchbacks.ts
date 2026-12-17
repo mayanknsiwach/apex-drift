@@ -53,8 +53,10 @@ export const CANYON_SWITCHBACKS_TRACK: TrackDefinition = {
   sections: SECTIONS,
   controlPoints: ALL_CONTROL_POINTS,
   boostPads: [
+    { startRatio: 0.085, endRatio: 0.115, lateralRatio: 0.42, widthRatio: 0.24 },
     { startRatio: 0.44, endRatio: 0.47 },
     { startRatio: 0.565, endRatio: 0.595 },
+    { startRatio: 0.835, endRatio: 0.865, lateralRatio: -0.42, widthRatio: 0.24 },
   ],
   checkpointRatios: [0.015, 0.25, 0.47, 0.57, 0.78],
   noOuterRailRanges: [],
@@ -91,6 +93,7 @@ export const CANYON_SWITCHBACKS_TRACK: TrackDefinition = {
     silver: 42,
     bronze: 50,
   },
+  driftMasterScore: 2800,
   unlockedByDefault: true,
   unlockCost: 0,
   skyTop: '#7CC4F5',

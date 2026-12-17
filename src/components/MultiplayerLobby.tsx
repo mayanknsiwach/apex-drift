@@ -55,7 +55,10 @@ export function MultiplayerLobby({
     >
       <div className="lobby-card" role="dialog" aria-modal="true" aria-label="Multiplayer Friend Room">
         <div className="lobby-header-row">
-          <span className="overlay-eyebrow">LIVE FRIEND ROOMS · NO COLLISIONS</span>
+          <div className="lobby-eyebrow-stack">
+            <span className="overlay-eyebrow">LIVE FRIEND ROOMS · NO COLLISIONS</span>
+            <span className="fair-play-pill">FAIR PLAY · STOCK SPECS</span>
+          </div>
           <label className="racer-name-pill lobby-tag-pill" title="Your racer tag">
             <span className="racer-name-tag">TAG</span>
             <input

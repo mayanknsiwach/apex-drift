@@ -14,6 +14,7 @@ interface CrazyGamesSDK {
     sdkGameLoadingStop?: () => void
     gameplayStart?: () => void
     gameplayStop?: () => void
+    happytime?: () => void
     inviteLink?: (params: Record<string, string>) => string
     getInviteParam?: (key: string) => string | null
   }
@@ -48,6 +49,10 @@ let status: CrazyGamesStatus = {
   hasAdblock: false,
   environment: 'disabled',
 }
+
+const bootTimestampMs = Date.now()
+const MIDGAME_COOLDOWN_MS = 120_000
+let lastMidgameAdAtMs = 0
 
 let initPromise: Promise<CrazyGamesStatus> | null = null
 let sceneReadyFlag = false
@@ -163,6 +168,15 @@ export function cgGameplayStop(): void {
   }
 }
 
+export function cgHappytime(): void {
+  if (!status.isCrazyGamesEnv) return
+  try {
+    window.CrazyGames?.SDK?.game?.happytime?.()
+  } catch {
+    // Ignore SDK telemetry errors
+  }
+}
+
 export function cgGetInviteParam(key: string): string | null {
   if (!status.isCrazyGamesEnv) return null
   try {
@@ -250,10 +264,26 @@ function requestAdInternal(
   })
 }
 
+export function cgCanShowMidgameAd(completedSinglePlayerRaces: number): boolean {
+  if (!status.isCrazyGamesEnv || status.hasAdblock) return false
+  if (completedSinglePlayerRaces < 2) return false
+  const now = Date.now()
+  if (now - bootTimestampMs < MIDGAME_COOLDOWN_MS) return false
+  if (lastMidgameAdAtMs > 0 && now - lastMidgameAdAtMs < MIDGAME_COOLDOWN_MS) {
+    return false
+  }
+  return true
+}
+
 export function cgRequestMidgameAd(
   onPause: () => void,
   onResume: () => void,
+  completedSinglePlayerRaces = 2,
 ): Promise<boolean> {
+  if (!cgCanShowMidgameAd(completedSinglePlayerRaces)) {
+    return Promise.resolve(false)
+  }
+  lastMidgameAdAtMs = Date.now()
   return requestAdInternal('midgame', onPause, onResume)
 }
 

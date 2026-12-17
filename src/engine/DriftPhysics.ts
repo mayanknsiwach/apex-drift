@@ -1,9 +1,11 @@
 import * as THREE from 'three'
-import { getCarDefinition } from '../config/cars'
+import { getCarDefinition, getEffectiveCarModifiers } from '../config/cars'
 import { getSurfaceProfile } from '../config/surfaces'
 import type {
   CarDefinition,
+  CarModifiers,
   CarState,
+  CarUpgradeLevels,
   EngineEventCallbacks,
   HandlingMode,
   InputState,
@@ -45,15 +47,32 @@ function normalizeAngle(a: number): number {
   return a
 }
 
+interface ResolvedIcePatch {
+  x: number
+  y: number
+  z: number
+  tx: number
+  tz: number
+  rx: number
+  rz: number
+  radiusLength: number
+  radiusWidth: number
+}
+
 export class DriftPhysics {
   public readonly state: CarState
   private spline: TrackSpline
   private carDef: CarDefinition
+  private carUpgrades: CarUpgradeLevels | undefined
+  private isMultiplayer = false
+  private carMods: CarModifiers
   private handlingMode: HandlingMode = 'ARCADE'
   private isManualBoostActive = false
   private wallBrushCooldown = 0
+  private padHitCooldown = 0
   private driftGraceTimer = 0
   private landingBounceVel = 0
+  private resolvedIcePatches: ResolvedIcePatch[] = []
   private callbacks: EngineEventCallbacks
   private readonly eventPos = new THREE.Vector3()
 
@@ -64,8 +83,10 @@ export class DriftPhysics {
   ) {
     this.spline = spline
     this.carDef = carDef
+    this.carMods = getEffectiveCarModifiers(carDef.id, undefined, false)
     this.callbacks = callbacks
     this.state = this.createInitialState()
+    this.rebuildIcePatches()
     this.reset()
   }
 
@@ -100,6 +121,7 @@ export class DriftPhysics {
       isBoosting: false,
       isBraking: false,
       wasOnJumpRamp: false,
+      isOnIcePatch: false,
       activeSurface: this.spline.definition.primarySurface,
       boostCharge: 0,
       driftCombo: 0,
@@ -123,11 +145,59 @@ export class DriftPhysics {
 
   public setTrackSpline(spline: TrackSpline): void {
     this.spline = spline
+    this.rebuildIcePatches()
     this.reset()
+  }
+
+  private rebuildIcePatches(): void {
+    const patches = this.spline.definition.icePatches ?? []
+    this.resolvedIcePatches = patches.map((patch) => {
+      const sample = this.spline.getSampleByProgress(patch.ratio)
+      const latOffset = patch.lateralRatio * (sample.width * 0.5 - 2.0)
+      const pos = sample.position.clone().addScaledVector(sample.right, latOffset)
+      return {
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+        tx: sample.tangent.x,
+        tz: sample.tangent.z,
+        rx: sample.right.x,
+        rz: sample.right.z,
+        radiusLength: patch.radiusLength ?? 9.5,
+        radiusWidth: patch.radiusWidth ?? 4.8,
+      }
+    })
+  }
+
+  public setTotalProps(count: number): void {
+    this.state.totalCones = count
+  }
+
+  public applySoftSeparation(pushX: number, pushZ: number): void {
+    this.state.x += pushX
+    this.state.z += pushZ
   }
 
   public setCarDefinition(carDef: CarDefinition): void {
     this.carDef = carDef
+    this.carMods = getEffectiveCarModifiers(
+      this.carDef.id,
+      this.carUpgrades,
+      this.isMultiplayer,
+    )
+  }
+
+  public setCarSpecs(
+    upgrades: CarUpgradeLevels | undefined,
+    isMultiplayer: boolean,
+  ): void {
+    this.carUpgrades = upgrades
+    this.isMultiplayer = isMultiplayer
+    this.carMods = getEffectiveCarModifiers(
+      this.carDef.id,
+      this.carUpgrades,
+      this.isMultiplayer,
+    )
   }
 
   public setHandlingMode(mode: HandlingMode): void {
@@ -180,6 +250,7 @@ export class DriftPhysics {
     s.isBoosting = false
     s.isBraking = false
     s.wasOnJumpRamp = false
+    s.isOnIcePatch = false
     s.activeSurface = spawn.surface
     s.boostCharge = 0
     s.driftCombo = 0
@@ -200,6 +271,7 @@ export class DriftPhysics {
     s.totalCoinsInTrack = this.spline.definition.coins.length
     this.isManualBoostActive = false
     this.wallBrushCooldown = 0
+    this.padHitCooldown = 0
     this.driftGraceTimer = 0
     this.landingBounceVel = 0
   }
@@ -210,6 +282,13 @@ export class DriftPhysics {
     const lat = lateralOffsets[Math.max(0, Math.min(lateralOffsets.length - 1, slot))] ?? 0
     this.state.x = spawn.position.x + spawn.right.x * lat
     this.state.z = spawn.position.z + spawn.right.z * lat
+  }
+
+  public resetToSinglePlayerGrid(lateralOffset: number, forwardOffset = 0): void {
+    this.reset()
+    const spawn = this.spline.getSpawnSample()
+    this.state.x = spawn.position.x + spawn.right.x * lateralOffset + spawn.tangent.x * forwardOffset
+    this.state.z = spawn.position.z + spawn.right.z * lateralOffset + spawn.tangent.z * forwardOffset
   }
 
   public respawnKeepRaceClock(): void {
@@ -247,6 +326,7 @@ export class DriftPhysics {
     s.isBoosting = false
     s.isBraking = false
     s.wasOnJumpRamp = false
+    s.isOnIcePatch = false
     s.activeSurface = cp.surface
     s.driftCombo = 0
     s.driftHoldTime = 0
@@ -258,6 +338,7 @@ export class DriftPhysics {
     s.progress = cp.progress
     this.isManualBoostActive = false
     this.wallBrushCooldown = 0
+    this.padHitCooldown = 0
     this.driftGraceTimer = 0
     this.landingBounceVel = 0
   }
@@ -293,9 +374,12 @@ export class DriftPhysics {
     if (this.wallBrushCooldown > 0) {
       this.wallBrushCooldown = Math.max(0, this.wallBrushCooldown - dt)
     }
+    if (this.padHitCooldown > 0) {
+      this.padHitCooldown = Math.max(0, this.padHitCooldown - dt)
+    }
 
     const activeSurface = getSurfaceProfile(s.activeSurface)
-    const carMods = this.carDef.modifiers
+    const carMods = this.carMods
 
     const effectiveBrake = clamp(input.brake, 0, 1)
     const effectiveThrottle = s.finished
@@ -336,7 +420,8 @@ export class DriftPhysics {
     }
 
     if (this.isManualBoostActive) {
-      s.boostCharge = Math.max(0, s.boostCharge - 26 * dt)
+      const drainRate = 26 / carMods.boostDurationMult
+      s.boostCharge = Math.max(0, s.boostCharge - drainRate * dt)
       if (s.boostCharge <= 0.1) {
         s.boostCharge = 0
         this.isManualBoostActive = false
@@ -382,7 +467,8 @@ export class DriftPhysics {
           carMods.speedMult *
           carMods.boostSpeedMult
         : BASE_TOP_SPEED * activeSurface.speedMult * carMods.speedMult
-      const accelRate = s.isBoosting ? BOOST_ACCEL : BASE_ACCEL
+      const accelRate =
+        (s.isBoosting ? BOOST_ACCEL : BASE_ACCEL) * carMods.accelMult
 
       if (effectiveThrottle > 0) {
         forwardSpeed += effectiveThrottle * accelRate * dt
@@ -409,13 +495,17 @@ export class DriftPhysics {
         forwardSpeed = lerp(forwardSpeed, maxTopSpeed, Math.min(1, 6.5 * dt))
       }
 
-      // Dynamic Corner Oversteer scaled cleanly by terrain gripMult (1.0 on Limestone)
+      // Dynamic Corner Oversteer scaled cleanly by terrain gripMult & lateralDamping (1.0 on Limestone)
       const gripMult = this.getEffectiveGripMult(s.activeSurface)
+      const icePatchMult = s.isOnIcePatch ? 0.85 : 1.0
       const steerMag = Math.abs(steerInput)
       const baseCornerGrip = lerp(GRIP_STRAIGHT, GRIP_TURNING, steerMag)
       const lateralGrip =
         (input.drift ? Math.min(baseCornerGrip, GRIP_SPACE_DRIFT) : baseCornerGrip) *
-        gripMult
+        gripMult *
+        activeSurface.lateralDampingMult *
+        icePatchMult *
+        carMods.tireGripMult
 
       lateralSpeed *= Math.exp(-lateralGrip * dt)
 
@@ -441,11 +531,11 @@ export class DriftPhysics {
     }
 
     if (s.isGrounded && s.speed > 10) {
-      const targetDriftAngle = clamp(
-        steerInput * 0.44 + clamp(lateralSpeed / 20, -0.35, 0.35),
-        -0.56,
-        0.56,
-      )
+      const slipLimit = Math.min(0.76, 0.56 * activeSurface.driftSlipMult)
+      const rawTargetDrift =
+        (steerInput * 0.44 + clamp(lateralSpeed / 20, -0.35, 0.35)) *
+        activeSurface.driftSlipMult
+      const targetDriftAngle = clamp(rawTargetDrift, -slipLimit, slipLimit)
       const entering = Math.abs(targetDriftAngle) > Math.abs(s.visualDriftAngle)
       const driftLerp = entering ? 5.2 : 3.8
       s.visualDriftAngle = lerp(
@@ -530,6 +620,29 @@ export class DriftPhysics {
     const wasGrounded = s.isGrounded
     const prevVy = s.vy
 
+    const wasOnIcePatch = s.isOnIcePatch
+    let onIcePatch = false
+    if (withinDeck && this.resolvedIcePatches.length > 0 && s.y <= query.roadY + 0.55) {
+      for (let i = 0; i < this.resolvedIcePatches.length; i++) {
+        const p = this.resolvedIcePatches[i]
+        const dx = s.x - p.x
+        const dz = s.z - p.z
+        const along = dx * p.tx + dz * p.tz
+        const across = dx * p.rx + dz * p.rz
+        const nx = along / p.radiusLength
+        const nz = across / p.radiusWidth
+        if (nx * nx + nz * nz <= 1.0 && Math.abs(s.y - p.y) < 1.8) {
+          onIcePatch = true
+          break
+        }
+      }
+    }
+    s.isOnIcePatch = onIcePatch
+    if (!wasOnIcePatch && onIcePatch) {
+      this.eventPos.set(s.x, s.y, s.z)
+      this.callbacks.onIcePatchEnter?.(this.eventPos)
+    }
+
     if (withinDeck && s.y <= query.roadY + 0.55 && s.vy <= 2.2) {
       if (!wasGrounded && prevVy < -3.0) {
         this.landingBounceVel = clamp(prevVy * 0.14, -2.4, -0.5)
@@ -549,14 +662,37 @@ export class DriftPhysics {
       s.roadPitch = lerp(s.roadPitch, targetRoadPitch, Math.min(1, 12 * dt))
 
       if (query.isOnBoostPad) {
-        const wasPad = s.boostPadTimer > 0
-        s.boostPadTimer = 1.0
-        if (s.boostCharge < 25) {
-          s.boostCharge = Math.min(100, s.boostCharge + 18 * dt)
-        }
-        if (!wasPad && !s.isBoosting) {
+        if (this.padHitCooldown <= 0) {
+          this.padHitCooldown = 0.65
+          s.boostPadTimer = 1.1 * carMods.boostDurationMult
+          s.boostCharge = Math.min(100, s.boostCharge + 18)
+
+          const pSin = Math.sin(s.moveYaw)
+          const pCos = Math.cos(s.moveYaw)
+          const curFwd = s.vx * pSin + s.vz * pCos
+          const targetPadSpeed = Math.min(
+            BOOST_TOP_SPEED *
+              activeSurface.speedMult *
+              carMods.speedMult *
+              carMods.boostSpeedMult,
+            Math.max(
+              curFwd * 1.26,
+              BASE_TOP_SPEED * 1.22 * activeSurface.speedMult * carMods.speedMult,
+            ),
+          )
+          if (targetPadSpeed > curFwd) {
+            const delta = targetPadSpeed - curFwd
+            s.vx += pSin * delta
+            s.vz += pCos * delta
+            s.forwardSpeed = targetPadSpeed
+            s.speed = Math.hypot(s.vx, s.vz)
+          }
+
           s.isBoosting = true
-          this.callbacks.onBoostStart?.()
+          this.eventPos.set(s.x, s.y, s.z)
+          this.callbacks.onBoostPadHit?.(this.eventPos)
+        } else {
+          s.boostPadTimer = Math.max(s.boostPadTimer, 0.5)
         }
       }
 
@@ -659,9 +795,13 @@ export class DriftPhysics {
       s.vz -= outwardDot * rightZ
 
       if (this.wallBrushCooldown <= 0) {
+        const isHardSlam = Math.abs(outwardDot) > 4.2
         this.wallBrushCooldown = 0.25
         s.vx *= 0.88
         s.vz *= 0.88
+        if (isHardSlam) {
+          this.callbacks.onWallSlam?.(this.eventPos)
+        }
       }
 
       const roadAngle = Math.atan2(tangX, tangZ)

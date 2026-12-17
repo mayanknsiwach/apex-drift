@@ -25,6 +25,8 @@ export interface GhostVisualOptions {
 export function buildVehicleRig(
   carId: CarId,
   ghostOptions?: GhostVisualOptions,
+  solidPaintColor?: string,
+  goldFinish = false,
 ): VehicleRig {
   const root = new THREE.Group()
   const chassisGroup = new THREE.Group()
@@ -129,6 +131,16 @@ export function buildVehicleRig(
     return mesh
   }
 
+  const isApexGold = goldFinish && !isGhost && !solidPaintColor
+  const makePaintMat = (
+    defaultColor: string,
+    roughness = 0.4,
+    metalness = 0.1,
+  ): THREE.MeshStandardMaterial =>
+    isApexGold
+      ? makeMat('#F59E0B', 0.22, 0.72, '#D97706', 0.14)
+      : makeMat(solidPaintColor ?? defaultColor, roughness, metalness)
+
   let wheelRadius = 0.44
   let wheelWidth = 0.34
   let wheelTrackX = 0.98
@@ -137,7 +149,7 @@ export function buildVehicleRig(
   let exhaustPos = new THREE.Vector3(0.56, 0.44, -2.24)
 
   if (carId === 'dune-hauler') {
-    const bodyMat = makeMat('#F97316', 0.42, 0.08)
+    const bodyMat = makePaintMat('#F97316', 0.42, 0.08)
     const jerryCanMat = makeMat('#DC2626', 0.65, 0.02)
 
     addBox(chassisGroup, 1.96, 0.56, 4.35, 0, 0.78, 0.05, bodyMat)
@@ -194,7 +206,7 @@ export function buildVehicleRig(
     addBox(chassisGroup, 0.24, 0.28, 0.08, 0.8, 0.92, -2.14, brakeLightMat, false)
     addBox(chassisGroup, 0.24, 0.28, 0.08, -0.8, 0.92, -2.14, brakeLightMat, false)
   } else if (carId === 'apex-hatch') {
-    const coralMat = makeMat('#EF4444', 0.38, 0.1)
+    const coralMat = makePaintMat('#EF4444', 0.38, 0.1)
 
     wheelRadius = 0.42
     wheelWidth = 0.34
@@ -242,8 +254,12 @@ export function buildVehicleRig(
     addBox(chassisGroup, 0.32, 0.18, 0.08, 0.66, 0.84, -1.98, brakeLightMat, false)
     addBox(chassisGroup, 0.32, 0.18, 0.08, -0.66, 0.84, -1.98, brakeLightMat, false)
   } else if (carId === 'solstice-wedge') {
-    const creamMat = makeMat('#FAF5E8', 0.32, 0.14)
-    const terraMat = makeMat('#E05A3A', 0.36, 0.12)
+    const creamMat = isApexGold
+      ? makeMat('#FBBF24', 0.2, 0.74, '#D97706', 0.15)
+      : makePaintMat('#FAF5E8', 0.32, 0.14)
+    const terraMat = isApexGold
+      ? makeMat('#FEF3C7', 0.28, 0.55)
+      : makeMat(solidPaintColor ? '#F8FAFC' : '#E05A3A', 0.36, 0.12)
 
     wheelRadius = 0.42
     wheelWidth = 0.36
@@ -279,7 +295,7 @@ export function buildVehicleRig(
     addBox(chassisGroup, 0.38, 0.12, 0.08, -0.68, 0.68, 2.18, headlightMat, false)
     addBox(chassisGroup, 1.68, 0.14, 0.08, 0, 0.74, -2.18, brakeLightMat, false)
   } else {
-    const oliveMat = makeMat('#65A30D', 0.5, 0.06)
+    const oliveMat = makePaintMat('#65A30D', 0.5, 0.06)
 
     wheelRadius = 0.52
     wheelWidth = 0.4
@@ -400,20 +416,29 @@ export class CarMesh {
   public readonly root: THREE.Group
   private rig: VehicleRig
   private currentCarId: CarId
+  private currentGoldFinish = false
+  private celebratePending = false
+  private celebrateStartTime = -10
 
-  constructor(initialCarId: CarId = 'dune-hauler') {
+  constructor(initialCarId: CarId = 'dune-hauler', goldFinish = false) {
     this.root = new THREE.Group()
     this.currentCarId = initialCarId
-    this.rig = buildVehicleRig(initialCarId)
+    this.currentGoldFinish = goldFinish
+    this.rig = buildVehicleRig(initialCarId, undefined, undefined, goldFinish)
     this.root.add(this.rig.root)
   }
 
-  public setCarModel(carId: CarId): void {
-    if (this.currentCarId === carId) return
+  public setCarModel(carId: CarId, goldFinish = this.currentGoldFinish): void {
+    if (this.currentCarId === carId && this.currentGoldFinish === goldFinish) return
     this.clearModel()
     this.currentCarId = carId
-    this.rig = buildVehicleRig(carId)
+    this.currentGoldFinish = goldFinish
+    this.rig = buildVehicleRig(carId, undefined, undefined, goldFinish)
     this.root.add(this.rig.root)
+  }
+
+  public triggerCelebrateBounce(): void {
+    this.celebratePending = true
   }
 
   private clearModel(): void {
@@ -424,15 +449,29 @@ export class CarMesh {
   }
 
   public sync(state: CarState, elapsedTime: number): void {
+    if (this.celebratePending) {
+      this.celebratePending = false
+      this.celebrateStartTime = elapsedTime
+    }
+
+    let celebrateY = 0
+    let celebratePitch = 0
+    const celebrateDt = elapsedTime - this.celebrateStartTime
+    if (celebrateDt >= 0 && celebrateDt < 0.48) {
+      const p = celebrateDt / 0.48
+      celebrateY = Math.abs(Math.sin(p * Math.PI * 2)) * 0.34 * (1 - p)
+      celebratePitch = Math.sin(p * Math.PI * 2) * 0.06 * (1 - p)
+    }
+
     this.root.position.set(state.x, state.y, state.z)
     this.root.rotation.order = 'YXZ'
     this.root.rotation.y = state.yaw
     this.root.rotation.x = state.roadPitch + state.tumblePitch
     this.root.rotation.z = state.tumbleRoll
 
-    this.rig.chassisGroup.position.y = state.landingBounceOffset
+    this.rig.chassisGroup.position.y = state.landingBounceOffset + celebrateY
     this.rig.chassisGroup.rotation.z = state.bodyRoll
-    this.rig.chassisGroup.rotation.x = state.bodyPitch
+    this.rig.chassisGroup.rotation.x = state.bodyPitch + celebratePitch
 
     this.rig.frontLeftPivot.rotation.y = state.frontWheelSteer
     this.rig.frontRightPivot.rotation.y = state.frontWheelSteer

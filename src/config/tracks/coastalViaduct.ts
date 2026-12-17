@@ -56,7 +56,9 @@ export const COASTAL_VIADUCT_TRACK: TrackDefinition = {
   sections: SECTIONS,
   controlPoints: ALL_CONTROL_POINTS,
   boostPads: [
+    { startRatio: 0.16, endRatio: 0.188, lateralRatio: -0.44, widthRatio: 0.24 },
     { startRatio: 0.355, endRatio: 0.385 },
+    { startRatio: 0.555, endRatio: 0.585, lateralRatio: 0.44, widthRatio: 0.24 },
     { startRatio: 0.718, endRatio: 0.748 },
   ],
   checkpointRatios: [0.015, 0.285, 0.36, 0.645, 0.72],
@@ -94,6 +96,7 @@ export const COASTAL_VIADUCT_TRACK: TrackDefinition = {
     silver: 39,
     bronze: 47,
   },
+  driftMasterScore: 2200,
   unlockedByDefault: true,
   unlockCost: 0,
   skyTop: '#7DD3FC',

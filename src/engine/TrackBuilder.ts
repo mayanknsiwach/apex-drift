@@ -57,20 +57,22 @@ function createBoostChevronTexture(): THREE.CanvasTexture {
     ctx.fillStyle = '#1E293B'
     ctx.fillRect(0, 0, 256, 256)
 
-    ctx.fillStyle = '#F59E0B'
-    ctx.fillRect(0, 0, 14, 256)
-    ctx.fillRect(242, 0, 14, 256)
+    // Crisp sunlit tangerine border strips
+    ctx.fillStyle = '#F97316'
+    ctx.fillRect(0, 0, 18, 256)
+    ctx.fillRect(238, 0, 18, 256)
 
+    // Alternating bright white & warm tangerine chevrons
     for (let i = 0; i < 3; i++) {
       const cy = 48 + i * 76
-      ctx.fillStyle = i === 0 ? '#FEF08A' : '#FBBF24'
+      ctx.fillStyle = i % 2 === 0 ? '#FFFFFF' : '#F97316'
       ctx.beginPath()
       ctx.moveTo(128, cy - 28)
-      ctx.lineTo(220, cy + 20)
-      ctx.lineTo(220, cy + 44)
+      ctx.lineTo(218, cy + 20)
+      ctx.lineTo(218, cy + 44)
       ctx.lineTo(128, cy - 4)
-      ctx.lineTo(36, cy + 44)
-      ctx.lineTo(36, cy + 20)
+      ctx.lineTo(38, cy + 44)
+      ctx.lineTo(38, cy + 20)
       ctx.closePath()
       ctx.fill()
     }
@@ -225,7 +227,7 @@ export class TrackBuilder {
     disposables.push(ground.geo, ground.mat)
 
     // 3. Per-Segment Surface Road Deck + Smooth Cushioned Retaining Walls
-    const roadMeshes = TrackBuilder.buildRoadAndDeck(samples)
+    const roadMeshes = TrackBuilder.buildRoadAndDeck(samples, def)
     for (const item of roadMeshes) {
       group.add(item.mesh)
       disposables.push(item.geo, item.mat)
@@ -266,10 +268,14 @@ export class TrackBuilder {
     group.add(chevrons.group)
     disposables.push(...chevrons.disposables)
 
-    // 10. Grounded Environment Scenery (Islands / Canyon Mesas / Snow Peaks & Pines)
+    // 10. Grounded Environment Scenery + Roadside Biome Setpieces
     const scenery = TrackBuilder.buildEnvironmentScenery(samples, trackCenter, def.environment)
     group.add(scenery.group)
     disposables.push(...scenery.disposables)
+
+    const biomeProps = TrackBuilder.buildRoadsideBiomeLandmarks(samples)
+    group.add(biomeProps.group)
+    disposables.push(...biomeProps.disposables)
 
     return {
       group,
@@ -355,9 +361,9 @@ export class TrackBuilder {
       const n = 0.5 + 0.5 * Math.sin(x * 0.045) * Math.cos(z * 0.045)
       tmp.copy(c1).lerp(c2, n)
 
-      if (def.environment === 'MIXED' && worldZ < -720) {
-        const snowBlend = Math.min(1, (-720 - worldZ) / 260)
-        tmp.lerp(snowCol, snowBlend)
+      if (def.environment === 'MIXED' && worldZ < -450 && worldZ > -830) {
+        const snowBlend = Math.min(1, Math.min((-450 - worldZ) / 140, (worldZ + 830) / 140))
+        tmp.lerp(snowCol, Math.max(0, snowBlend))
       }
 
       if (!def.isWaterGround) {
@@ -409,7 +415,7 @@ export class TrackBuilder {
     return { mesh, geo, mat, update }
   }
 
-  private static buildRoadAndDeck(samples: TrackSample[]) {
+  private static buildRoadAndDeck(samples: TrackSample[], def: TrackDefinition) {
     const stripeColor = new THREE.Color('#FFFFFF')
     const roadPos: number[] = []
     const roadNorm: number[] = []
@@ -549,8 +555,8 @@ export class TrackBuilder {
     const roadGeo = buildGeometry(roadPos, roadNorm, roadCol)
     const roadMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.82,
-      metalness: 0.02,
+      roughness: def.primarySurface === 'ICE' ? 0.32 : 0.82,
+      metalness: def.primarySurface === 'ICE' ? 0.14 : 0.02,
       flatShading: true,
     })
     const roadMesh = new THREE.Mesh(roadGeo, roadMat)
@@ -862,7 +868,17 @@ export class TrackBuilder {
       }
       const endIdx = i
       if (endIdx > startIdx) {
-        const mesh = TrackBuilder.buildOverlayStrip(samples, startIdx, endIdx, 0.28, 0.045, 2.0, mat)
+        const sMid = samples[Math.floor((startIdx + endIdx) * 0.5)]
+        const mesh = TrackBuilder.buildOverlayStrip(
+          samples,
+          startIdx,
+          endIdx,
+          sMid.boostPadWidthRatio,
+          0.045,
+          2.0,
+          mat,
+          sMid.boostPadLateralRatio,
+        )
         group.add(mesh.mesh)
         disposables.push(mesh.geo)
       }
@@ -922,6 +938,7 @@ export class TrackBuilder {
     yOffset: number,
     uvRepeats: number,
     mat: THREE.Material,
+    lateralRatio = 0,
   ) {
     const pos: number[] = []
     const uvs: number[] = []
@@ -930,9 +947,10 @@ export class TrackBuilder {
 
     for (let i = startIdx; i <= endIdx; i++) {
       const s = samples[i]
+      const centerOff = lateralRatio * (s.width * 0.5)
       const hw = s.width * widthRatio
-      const l = s.position.clone().addScaledVector(s.right, -hw)
-      const r = s.position.clone().addScaledVector(s.right, hw)
+      const l = s.position.clone().addScaledVector(s.right, centerOff - hw)
+      const r = s.position.clone().addScaledVector(s.right, centerOff + hw)
       l.y += yOffset
       r.y += yOffset
 
@@ -1203,12 +1221,14 @@ export class TrackBuilder {
       }
       if (!safe) continue
 
-      // Determine biome for this cluster (MIXED transitions South -> North)
+      // Determine biome for this cluster (MIXED matches Limestone -> Asphalt -> Ice -> Dirt -> Limestone)
       let clusterEnv = env
       if (env === 'MIXED') {
         if (c.z > -220) clusterEnv = 'COASTAL'
-        else if (c.z > -520) clusterEnv = 'CANYON'
-        else clusterEnv = 'GLACIER'
+        else if (c.z > -450) clusterEnv = 'HARBOR'
+        else if (c.z > -810) clusterEnv = 'GLACIER'
+        else if (c.z > -980) clusterEnv = 'CANYON'
+        else clusterEnv = 'COASTAL'
       }
 
       const item = new THREE.Group()
@@ -1283,6 +1303,138 @@ export class TrackBuilder {
       }
 
       group.add(item)
+    }
+
+    return { group, disposables }
+  }
+
+  private static buildRoadsideBiomeLandmarks(samples: TrackSample[]) {
+    const group = new THREE.Group()
+    const disposables: Array<{ dispose: () => void }> = []
+
+    const woodMat = new THREE.MeshStandardMaterial({
+      color: '#854D0E',
+      roughness: 0.9,
+      flatShading: true,
+    })
+    const overhangMat = new THREE.MeshStandardMaterial({
+      color: '#C26D3D',
+      roughness: 0.9,
+      flatShading: true,
+    })
+    const containerTealMat = new THREE.MeshStandardMaterial({
+      color: '#0EA5B7',
+      roughness: 0.55,
+      flatShading: true,
+    })
+    const containerOrangeMat = new THREE.MeshStandardMaterial({
+      color: '#F97316',
+      roughness: 0.55,
+      flatShading: true,
+    })
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: '#475569',
+      roughness: 0.5,
+      metalness: 0.35,
+      flatShading: true,
+    })
+    const snowBankMat = new THREE.MeshStandardMaterial({
+      color: '#F8FAFC',
+      roughness: 0.72,
+      flatShading: true,
+    })
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1)
+    const bankGeo = new THREE.DodecahedronGeometry(1, 0)
+    disposables.push(
+      woodMat,
+      overhangMat,
+      containerTealMat,
+      containerOrangeMat,
+      steelMat,
+      snowBankMat,
+      boxGeo,
+      bankGeo,
+    )
+
+    let lastPlaced = -18
+    for (let i = 16; i < samples.length - 16; i++) {
+      const s = samples[i]
+      if (s.isJumpRamp || i - lastPlaced < 18) continue
+
+      const yaw = Math.atan2(s.tangent.x, s.tangent.z)
+      const side = (Math.floor(i / 18) % 2 === 0 ? 1 : -1) as 1 | -1
+      const edgeDist = s.width * 0.5 + 1.8
+
+      if (s.surface === 'DIRT') {
+        lastPlaced = i
+        // Wooden rally rail fence just outside curb
+        const fence = new THREE.Group()
+        const fencePos = s.position.clone().addScaledVector(s.right, side * (s.width * 0.5 + 1.25))
+        fence.position.set(fencePos.x, fencePos.y + 0.65, fencePos.z)
+        fence.rotation.y = yaw
+        const rail = new THREE.Mesh(boxGeo, woodMat)
+        rail.scale.set(0.18, 0.2, 6.2)
+        rail.position.y = 0.45
+        const postA = new THREE.Mesh(boxGeo, woodMat)
+        postA.scale.set(0.24, 1.3, 0.24)
+        postA.position.z = -2.4
+        const postB = new THREE.Mesh(boxGeo, woodMat)
+        postB.scale.set(0.24, 1.3, 0.24)
+        postB.position.z = 2.4
+        fence.add(rail, postA, postB)
+        group.add(fence)
+
+        // Occasional canyon rock overhang arch pillar safely outside road
+        if (i % 3 === 0) {
+          const rock = new THREE.Mesh(bankGeo, overhangMat)
+          const rPos = s.position.clone().addScaledVector(s.right, -side * (s.width * 0.5 + 9.5))
+          rock.position.set(rPos.x, rPos.y - 2.0, rPos.z)
+          rock.scale.set(5.5, 9.5, 6.5)
+          rock.rotation.set(0.1, yaw, -side * 0.22)
+          group.add(rock)
+        }
+      } else if (s.surface === 'ASPHALT') {
+        lastPlaced = i
+        // Painted shipping containers cleanly outside harbor edge
+        const container = new THREE.Mesh(
+          boxGeo,
+          i % 2 === 0 ? containerTealMat : containerOrangeMat,
+        )
+        const cPos = s.position.clone().addScaledVector(s.right, side * (edgeDist + 3.4))
+        container.position.set(cPos.x, cPos.y + 0.8, cPos.z)
+        container.scale.set(3.0, 2.8, 7.2)
+        container.rotation.y = yaw
+        container.castShadow = true
+        group.add(container)
+
+        // Overhead steel port gantry every second harbor landmark
+        if (i % 2 === 0) {
+          const gantry = new THREE.Group()
+          gantry.position.copy(s.position)
+          gantry.rotation.y = yaw
+          const span = s.width + 2.8
+          const leftCol = new THREE.Mesh(boxGeo, steelMat)
+          leftCol.scale.set(0.75, 9.2, 0.75)
+          leftCol.position.set(-span * 0.5, 4.2, 0)
+          const rightCol = new THREE.Mesh(boxGeo, steelMat)
+          rightCol.scale.set(0.75, 9.2, 0.75)
+          rightCol.position.set(span * 0.5, 4.2, 0)
+          const beam = new THREE.Mesh(boxGeo, steelMat)
+          beam.scale.set(span + 1.2, 0.9, 1.1)
+          beam.position.set(0, 8.8, 0)
+          gantry.add(leftCol, rightCol, beam)
+          group.add(gantry)
+        }
+      } else if (s.surface === 'ICE') {
+        lastPlaced = i
+        // Crisp roadside snowbank mounds flanking outer shoulder
+        const bank = new THREE.Mesh(bankGeo, snowBankMat)
+        const bPos = s.position.clone().addScaledVector(s.right, side * (s.width * 0.5 + 1.65))
+        bank.position.set(bPos.x, bPos.y + 0.3, bPos.z)
+        bank.scale.set(2.2, 1.1, 4.8)
+        bank.rotation.y = yaw
+        group.add(bank)
+      }
     }
 
     return { group, disposables }

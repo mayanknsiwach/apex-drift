@@ -60,8 +60,10 @@ export const HARBOR_HIGHWAY_TRACK: TrackDefinition = {
   controlPoints: ALL_CONTROL_POINTS,
   boostPads: [
     { startRatio: 0.04, endRatio: 0.07 },
+    { startRatio: 0.21, endRatio: 0.24, lateralRatio: -0.44, widthRatio: 0.24 },
     { startRatio: 0.355, endRatio: 0.385 },
     { startRatio: 0.715, endRatio: 0.745 },
+    { startRatio: 0.85, endRatio: 0.88, lateralRatio: 0.44, widthRatio: 0.24 },
   ],
   checkpointRatios: [0.015, 0.275, 0.355, 0.635, 0.715],
   noOuterRailRanges: [],
@@ -98,6 +100,7 @@ export const HARBOR_HIGHWAY_TRACK: TrackDefinition = {
     silver: 40,
     bronze: 48,
   },
+  driftMasterScore: 3200,
   unlocksAfterTrackId: 'canyon-switchbacks',
   unlockCost: 60,
   skyTop: '#6BC2FA',

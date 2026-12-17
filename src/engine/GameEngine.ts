@@ -1,9 +1,10 @@
 import * as THREE from 'three'
-import { getCarDefinition } from '../config/cars'
+import { createAllStockUpgrades, getCarDefinition } from '../config/cars'
 import { getSurfaceProfile } from '../config/surfaces'
 import { COASTAL_VIADUCT_TRACK, getTrackById } from '../config/tracks'
 import type {
   CarId,
+  CarUpgradeLevels,
   EngineEventCallbacks,
   GhostKind,
   GhostRecording,
@@ -12,7 +13,9 @@ import type {
   HudTelemetry,
   MedalTier,
   MultiplayerStanding,
+  RaceStandingEntry,
   RunPhase,
+  SinglePlayerMode,
   SurfaceType,
   TrackDefinition,
 } from '../types/game'
@@ -22,11 +25,12 @@ import {
   cgGameplayStop,
   notifySceneReady,
 } from '../utils/crazyGames'
+import { AIRacerManager, PLAYER_SINGLEPLAYER_GRID_LAT } from './AIRacerManager'
 import { AudioManager, surfaceIdToAudioType } from './AudioManager'
 import { CameraRig } from './CameraRig'
 import { CarMesh } from './CarMesh'
 import { CoinManager } from './CoinManager'
-import { ConeManager } from './ConeManager'
+import { ComboManager } from './ComboManager'
 import { DriftPhysics, FIXED_DT } from './DriftPhysics'
 import { DriftVFX } from './DriftVFX'
 import { GhostManager } from './GhostManager'
@@ -38,6 +42,7 @@ import {
 import { RacerGhostMesh } from './RacerGhostMesh'
 import { TrackBuilder } from './TrackBuilder'
 import type { BuiltTrackWorld } from './TrackBuilder'
+import { TrackFeatures } from './TrackFeatures'
 import { TrackSpline } from './TrackSpline'
 
 const SPEED_TO_KMH = 3.6
@@ -46,11 +51,15 @@ const TELEMETRY_INTERVAL = 0.05 // ~20 Hz throttled React HUD updates
 export interface GameEngineHooks {
   onTelemetry: (telemetry: HudTelemetry) => void
   onFeedback?: (label: string, tone: HudFeedbackTone) => void
+  onOnboardingCompleted?: () => void
   onRaceFinished?: (info: {
     trackId: string
     finishTime: number
     medal: MedalTier
     coinsCollected: number
+    comboScore: number
+    comboCoins: number
+    aiPlacementRank: number | null
     recording: GhostRecording
     savedNewPbGhost: boolean
     multiplayerRank: number | null
@@ -66,6 +75,8 @@ export class GameEngine {
   private readonly cameraRig: CameraRig
   private readonly audio: AudioManager
   private readonly ghostManager: GhostManager
+  private readonly comboManager: ComboManager
+  private readonly aiManager: AIRacerManager
   private readonly multiplayer: MultiplayerManager
   public readonly inputManager: InputManager
   private readonly sunLight: THREE.DirectionalLight
@@ -75,7 +86,7 @@ export class GameEngine {
   private trackDef: TrackDefinition
   private spline: TrackSpline
   private world: BuiltTrackWorld
-  private coneManager: ConeManager
+  private trackFeatures: TrackFeatures
   private coinManager: CoinManager
   private readonly physics: DriftPhysics
   private ghostMesh: RacerGhostMesh | null = null
@@ -89,6 +100,11 @@ export class GameEngine {
   private selectedCarId: CarId
   private racerName: string
   private ghostEnabled: boolean
+  private carUpgrades: Record<CarId, CarUpgradeLevels>
+  private useGoldFinish: boolean
+  private hasCompletedOnboarding: boolean
+  private onboardingSteerTime = 0
+  private singlePlayerMode: SinglePlayerMode = 'RACE'
   private isPaused = false
   private isAdPaused = false
   private mpMenuOpen = false
@@ -99,6 +115,11 @@ export class GameEngine {
   private countdownDisplayText: string | null = null
   private goDisplayTimer = 0
   private lastCountdownBeep = 4
+  private spCountdownTimer = 0
+  private spCountdownGoTimer = 0
+  private spCountdownText: string | null = null
+  private aiRaceElapsed = 0
+  private speedLinesTimer = 0
   private rafId: number | null = null
   private lastFrameMs = 0
   private accumulator = 0
@@ -115,12 +136,18 @@ export class GameEngine {
     initialMode: HandlingMode = 'ARCADE',
     initialRacerName = 'DRIVER',
     initialGhostEnabled = true,
+    initialUpgrades: Record<CarId, CarUpgradeLevels> = createAllStockUpgrades(),
+    initialUseGoldFinish = false,
+    initialOnboardingCompleted = false,
   ) {
     this.container = container
     this.hooks = hooks
     this.selectedCarId = initialCarId
     this.racerName = initialRacerName
     this.ghostEnabled = initialGhostEnabled
+    this.carUpgrades = initialUpgrades
+    this.useGoldFinish = initialUseGoldFinish
+    this.hasCompletedOnboarding = initialOnboardingCompleted
     this.trackDef = getTrackById(initialTrackId)
     this.lastAudioSurface = this.trackDef.primarySurface
 
@@ -167,17 +194,36 @@ export class GameEngine {
     this.audio = new AudioManager()
     this.audio.setSurfaceType(surfaceIdToAudioType(this.trackDef.primarySurface))
 
-    this.carMesh = new CarMesh(this.selectedCarId)
+    this.carMesh = new CarMesh(this.selectedCarId, this.useGoldFinish)
     this.scene.add(this.carMesh.root)
 
-    this.coneManager = new ConeManager(this.spline)
-    this.scene.add(this.coneManager.group)
+    this.trackFeatures = new TrackFeatures(this.spline)
+    this.scene.add(this.trackFeatures.group)
 
     this.coinManager = new CoinManager(this.spline)
     this.scene.add(this.coinManager.group)
 
+    this.aiManager = new AIRacerManager()
+    this.scene.add(this.aiManager.group)
+
     this.vfx = new DriftVFX()
     this.scene.add(this.vfx.group)
+
+    this.comboManager = new ComboManager({
+      onMultiplierUp: (mult) => {
+        if (mult >= 2) {
+          this.audio.playDriftComboUp(mult - 1)
+        }
+      },
+      onComboBanked: (banked) => {
+        this.audio.playComboBank()
+        this.hooks.onFeedback?.(`+${banked.toLocaleString()} BANKED!`, 'gold')
+      },
+      onComboLost: () => {
+        this.audio.playComboLost()
+        this.hooks.onFeedback?.('COMBO LOST!', 'red')
+      },
+    })
 
     this.ghostManager = new GhostManager()
     this.cameraRig = new CameraRig(width / height)
@@ -187,11 +233,15 @@ export class GameEngine {
         this.audio.playBoostStart()
         this.cameraRig.triggerImpactShake(0.16, 0.12)
       },
-      onConeHit: (pos) => {
-        this.audio.playConeHit()
-        this.cameraRig.triggerImpactShake(0.14, 0.12)
-        this.vfx.spawnWallScrapeSparks(pos, 0, 0, 0.6)
-        this.hooks.onFeedback?.('+15% BOOST', 'amber')
+      onBoostPadHit: () => {
+        this.audio.playBoostPad()
+        this.cameraRig.triggerImpactShake(0.2, 0.14)
+        this.speedLinesTimer = 0.65
+        this.comboManager.addChainEvent(100)
+        this.hooks.onFeedback?.('PAD BOOST! +100', 'amber')
+      },
+      onIcePatchEnter: () => {
+        this.hooks.onFeedback?.('ICE SLICK!', 'sky')
       },
       onCoinCollect: (pos) => {
         this.audio.playCoinCollect()
@@ -209,6 +259,9 @@ export class GameEngine {
           )
         }
       },
+      onWallSlam: () => {
+        this.comboManager.breakCombo()
+      },
       onJumpLaunch: () => {
         this.audio.playJumpLaunch()
         this.hooks.onFeedback?.('BIG AIR!', 'sky')
@@ -225,15 +278,24 @@ export class GameEngine {
       onWaterSplash: (pos) => {
         this.audio.playWaterSplash()
         this.vfx.triggerWaterSplash(pos)
+        this.comboManager.breakCombo()
       },
       onDriftComboUp: (level) => {
         this.audio.playDriftComboUp(level)
       },
       onFinish: (medal, finishTime, trackId) => {
         this.audio.playFinishFanfare()
+        this.comboManager.bankNow()
+        const comboSnap = this.comboManager.getTelemetry()
         const multiplayerRank = this.multiplayer.isInRoom()
           ? this.multiplayer.reportFinished(finishTime)
           : null
+        const aiPlacementRank =
+          multiplayerRank === null && this.isAiRaceActive()
+            ? this.aiManager
+                .getStandings(this.racerName, this.selectedCarId, this.physics.state)
+                .find((entry) => entry.isPlayer)?.rank ?? 1
+            : null
         const recording = this.ghostManager.finalizeRecording(
           this.physics.state,
           finishTime,
@@ -244,6 +306,9 @@ export class GameEngine {
           finishTime,
           medal,
           coinsCollected: this.physics.state.coinsCollected,
+          comboScore: comboSnap.totalBankedScore,
+          comboCoins: comboSnap.comboCoinsEarned,
+          aiPlacementRank,
           recording,
           savedNewPbGhost,
           multiplayerRank,
@@ -294,6 +359,8 @@ export class GameEngine {
       getCarDefinition(this.selectedCarId),
       this.physicsCallbacks,
     )
+    this.physics.setCarSpecs(this.carUpgrades[this.selectedCarId], false)
+    this.physics.setTotalProps(this.trackFeatures.totalProps)
     this.physics.setHandlingMode(initialMode)
 
     this.inputManager = new InputManager(
@@ -361,6 +428,22 @@ export class GameEngine {
       this.ghostMesh.setVisible(enabled && this.phase === 'RACING')
     }
     this.emitTelemetry()
+  }
+
+  public setSinglePlayerMode(mode: SinglePlayerMode): void {
+    this.singlePlayerMode = mode
+    if (!this.isAiRaceActive()) {
+      this.aiManager.setVisible(false)
+    }
+    this.emitTelemetry()
+  }
+
+  private isAiRaceActive(): boolean {
+    return (
+      !this.multiplayer.isInRoom() &&
+      this.singlePlayerMode === 'RACE' &&
+      !this.challengeGhost
+    )
   }
 
   public setChallengeGhost(recording: GhostRecording | null): void {
@@ -471,8 +554,8 @@ export class GameEngine {
     this.disposeGhostMesh()
     this.scene.remove(this.world.group)
     this.world.dispose()
-    this.scene.remove(this.coneManager.group)
-    this.coneManager.dispose()
+    this.scene.remove(this.trackFeatures.group)
+    this.trackFeatures.dispose()
     this.scene.remove(this.coinManager.group)
     this.coinManager.dispose()
 
@@ -483,13 +566,14 @@ export class GameEngine {
     this.world = TrackBuilder.build(this.spline)
     this.scene.add(this.world.group)
 
-    this.coneManager = new ConeManager(this.spline)
-    this.scene.add(this.coneManager.group)
+    this.trackFeatures = new TrackFeatures(this.spline)
+    this.scene.add(this.trackFeatures.group)
 
     this.coinManager = new CoinManager(this.spline)
     this.scene.add(this.coinManager.group)
 
     this.physics.setTrackSpline(this.spline)
+    this.physics.setTotalProps(this.trackFeatures.totalProps)
     this.vfx.reset()
 
     this.lastAudioSurface = nextDef.primarySurface
@@ -498,17 +582,50 @@ export class GameEngine {
     this.carMesh.sync(this.physics.state, this.worldElapsed)
     this.updateSunFollow()
     this.cameraRig.snapTo(this.physics.state, this.phase)
-    cgGameplayStart()
     this.emitTelemetry()
   }
 
-  public setCar(carId: CarId): void {
+  private syncPhysicsCarSpecs(): void {
+    this.physics.setCarSpecs(
+      this.carUpgrades[this.selectedCarId],
+      this.multiplayer.isInRoom(),
+    )
+  }
+
+  public setCar(carId: CarId, goldFinish = this.useGoldFinish): void {
     this.selectedCarId = carId
-    this.carMesh.setCarModel(carId)
+    this.useGoldFinish = goldFinish
+    this.carMesh.setCarModel(carId, goldFinish)
     this.physics.setCarDefinition(getCarDefinition(carId))
+    this.syncPhysicsCarSpecs()
     this.carMesh.sync(this.physics.state, this.worldElapsed)
     this.multiplayer.syncLocalLoadout(this.racerName, this.selectedCarId)
     this.emitTelemetry()
+  }
+
+  public setCarUpgrades(upgrades: Record<CarId, CarUpgradeLevels>): void {
+    this.carUpgrades = upgrades
+    this.syncPhysicsCarSpecs()
+  }
+
+  public setGoldFinish(enabled: boolean): void {
+    this.useGoldFinish = enabled
+    this.carMesh.setCarModel(this.selectedCarId, enabled)
+    this.carMesh.sync(this.physics.state, this.worldElapsed)
+  }
+
+  public setOnboardingCompleted(completed: boolean): void {
+    this.hasCompletedOnboarding = completed
+    this.emitTelemetry()
+  }
+
+  public playGarageUpgradeJuice(): void {
+    this.audio.playUpgradeChime()
+    this.carMesh.triggerCelebrateBounce()
+  }
+
+  public playStarStampSound(): void {
+    this.audio.playStarStamp()
   }
 
   public enterTitleScreen(): void {
@@ -521,12 +638,19 @@ export class GameEngine {
     if (this.multiplayer.isInRoom()) {
       void this.multiplayer.leaveRoom()
     }
+    this.syncPhysicsCarSpecs()
     this.disposeAllRivals()
+    this.aiManager.setVisible(false)
+    this.comboManager.reset()
     this.activeMultiplayerStartAt = 0
     this.countdownLocked = false
     this.countdownDisplayText = null
     this.goDisplayTimer = 0
     this.lastCountdownBeep = 4
+    this.spCountdownTimer = 0
+    this.spCountdownGoTimer = 0
+    this.spCountdownText = null
+    this.speedLinesTimer = 0
     this.phase = 'TITLE'
     this.resetToShowcase()
   }
@@ -568,6 +692,7 @@ export class GameEngine {
     this.mpMenuOpen = false
     this.disposeAllRivals()
     await this.multiplayer.leaveRoom()
+    this.syncPhysicsCarSpecs()
     if (this.phase === 'RACING' || this.phase === 'FINISHED') {
       this.phase = 'TITLE'
       this.resetToShowcase()
@@ -676,14 +801,22 @@ export class GameEngine {
     cgGameplayStop()
     this.disposeGhostMesh()
     this.ghostManager.setActiveGhost(null)
+    this.aiManager.setVisible(false)
+    this.comboManager.reset()
+    this.speedLinesTimer = 0
+    this.spCountdownTimer = 0
+    this.spCountdownGoTimer = 0
+    this.spCountdownText = null
 
     if (trackId && trackId !== this.trackDef.id) {
       this.loadTrack(trackId)
     }
 
     const slot = this.multiplayer.getLocalSlot()
+    this.syncPhysicsCarSpecs()
     this.physics.resetToGridSlot(slot, GRID_LATERAL_OFFSETS)
-    this.coneManager.reset()
+    this.physics.setTotalProps(this.trackFeatures.totalProps)
+    this.trackFeatures.reset()
     this.coinManager.reset()
     this.vfx.reset()
 
@@ -727,11 +860,17 @@ export class GameEngine {
     this.audio.setPaused(this.isAdPaused)
     cgGameplayStop()
     this.disposeGhostMesh()
+    this.aiManager.setVisible(false)
+    this.comboManager.reset()
     this.activeMultiplayerStartAt = 0
     this.countdownLocked = false
     this.countdownDisplayText = null
     this.goDisplayTimer = 0
     this.lastCountdownBeep = 4
+    this.spCountdownTimer = 0
+    this.spCountdownGoTimer = 0
+    this.spCountdownText = null
+    this.speedLinesTimer = 0
     for (const entry of this.rivalEntries.values()) {
       entry.mesh.setVisible(false)
     }
@@ -744,24 +883,32 @@ export class GameEngine {
     this.audio.setPaused(this.isAdPaused)
     cgGameplayStop()
     this.disposeGhostMesh()
+    this.aiManager.setVisible(false)
+    this.comboManager.reset()
+    this.spCountdownTimer = 0
+    this.spCountdownGoTimer = 0
+    this.spCountdownText = null
+    this.speedLinesTimer = 0
     this.phase = 'GARAGE'
     this.resetToShowcase()
   }
 
   private resetToShowcase(): void {
     this.physics.reset()
-    this.coneManager.reset()
+    this.physics.setTotalProps(this.trackFeatures.totalProps)
+    this.trackFeatures.reset()
     this.coinManager.reset()
     this.vfx.reset()
+    this.aiManager.setVisible(false)
+    this.comboManager.reset()
     this.accumulator = 0
     this.carMesh.sync(this.physics.state, this.worldElapsed)
     this.updateSunFollow()
     this.cameraRig.snapTo(this.physics.state, this.phase)
-    cgGameplayStart()
     this.emitTelemetry()
   }
 
-  public startRace(trackId?: string): void {
+  public startRace(trackId?: string, skipCountdown = false): void {
     this.audio.unlock()
     this.isPaused = false
     this.audio.setPaused(this.isAdPaused)
@@ -770,12 +917,28 @@ export class GameEngine {
       this.loadTrack(trackId)
     }
 
-    this.physics.reset()
-    this.coneManager.reset()
+    this.syncPhysicsCarSpecs()
+    const aiRace = this.isAiRaceActive()
+    if (aiRace) {
+      this.physics.resetToSinglePlayerGrid(PLAYER_SINGLEPLAYER_GRID_LAT, 0)
+      this.aiManager.setVisible(true)
+      this.aiManager.resetToGrid(this.spline)
+      this.aiRaceElapsed = 0
+    } else {
+      this.physics.reset()
+      this.aiManager.setVisible(false)
+    }
+
+    this.physics.setTotalProps(this.trackFeatures.totalProps)
+    this.trackFeatures.reset()
     this.coinManager.reset()
     this.vfx.reset()
+    this.comboManager.reset()
+    this.speedLinesTimer = 0
     this.phase = 'RACING'
     this.accumulator = 0
+    this.lastAudioSurface = this.physics.state.activeSurface
+    this.audio.setSurfaceType(surfaceIdToAudioType(this.lastAudioSurface))
 
     this.prepareActiveGhost()
     this.ghostManager.startRecording(
@@ -785,10 +948,21 @@ export class GameEngine {
       this.physics.state,
     )
 
+    if (aiRace && !skipCountdown) {
+      this.spCountdownTimer = 1.2
+      this.spCountdownGoTimer = 0
+      this.spCountdownText = 'READY'
+      this.audio.playCountdownBeep(false)
+    } else {
+      this.spCountdownTimer = 0
+      this.spCountdownGoTimer = 0
+      this.spCountdownText = null
+      cgGameplayStart()
+    }
+
     this.carMesh.sync(this.physics.state, this.worldElapsed)
     this.updateSunFollow()
     this.cameraRig.snapTo(this.physics.state, this.phase)
-    cgGameplayStart()
     this.emitTelemetry()
   }
 
@@ -804,7 +978,7 @@ export class GameEngine {
       }
       return
     }
-    this.startRace()
+    this.startRace(undefined, true)
   }
 
   public setHandlingMode(mode: HandlingMode): void {
@@ -892,17 +1066,58 @@ export class GameEngine {
           }
         }
 
+        if (this.speedLinesTimer > 0) {
+          this.speedLinesTimer = Math.max(0, this.speedLinesTimer - frameDt)
+        }
+
+        if (!isMultiplayer && isRacing) {
+          if (this.spCountdownTimer > 0) {
+            this.spCountdownTimer = Math.max(0, this.spCountdownTimer - frameDt)
+            if (this.spCountdownTimer <= 0) {
+              this.spCountdownText = 'GO!'
+              this.spCountdownGoTimer = 0.6
+              this.audio.playCountdownBeep(true)
+              cgGameplayStart()
+              this.emitTelemetry()
+            }
+          } else if (this.spCountdownGoTimer > 0) {
+            this.spCountdownGoTimer = Math.max(0, this.spCountdownGoTimer - frameDt)
+            if (this.spCountdownGoTimer <= 0) {
+              this.spCountdownText = null
+              this.emitTelemetry()
+            }
+          }
+        }
+
+        const isCountdownLocked =
+          (isMultiplayer && this.countdownLocked) ||
+          (!isMultiplayer && this.spCountdownTimer > 0)
         const wasRespawning = this.physics.state.respawnTimer > 0
+
+        if (
+          !this.hasCompletedOnboarding &&
+          isRacing &&
+          !isCountdownLocked &&
+          !this.physics.state.finished
+        ) {
+          if (Math.abs(input.steer) > 0.08 || input.aimTarget !== null) {
+            this.onboardingSteerTime += frameDt
+            if (this.onboardingSteerTime >= 1.5) {
+              this.hasCompletedOnboarding = true
+              this.hooks.onOnboardingCompleted?.()
+              this.emitTelemetry()
+            }
+          }
+        }
 
         this.accumulator += frameDt
         while (this.accumulator >= FIXED_DT) {
-          this.physics.step(input, isRacing, isMultiplayer && this.countdownLocked)
-          if (
-            isRacing &&
-            !this.physics.state.finished &&
-            !(isMultiplayer && this.countdownLocked)
-          ) {
-            this.ghostManager.recordStep(this.physics.state, FIXED_DT)
+          this.physics.step(input, isRacing, isCountdownLocked)
+          if (isRacing && !isCountdownLocked) {
+            this.comboManager.update(this.physics.state, FIXED_DT, isRacing)
+            if (!this.physics.state.finished) {
+              this.ghostManager.recordStep(this.physics.state, FIXED_DT)
+            }
           }
           this.accumulator -= FIXED_DT
         }
@@ -917,14 +1132,64 @@ export class GameEngine {
 
         if (this.physics.state.activeSurface !== this.lastAudioSurface) {
           this.lastAudioSurface = this.physics.state.activeSurface
+          const surfCfg = getSurfaceProfile(this.lastAudioSurface)
           this.audio.setSurfaceType(surfaceIdToAudioType(this.lastAudioSurface))
+          if (isRacing && this.trackDef.isMixedSurface) {
+            this.hooks.onFeedback?.(
+              this.lastAudioSurface === 'ASPHALT'
+                ? 'ASPHALT GRIP'
+                : this.lastAudioSurface === 'ICE'
+                  ? 'ENTERING ICE'
+                  : surfCfg.name,
+              this.lastAudioSurface === 'ICE'
+                ? 'sky'
+                : this.lastAudioSurface === 'DIRT'
+                  ? 'amber'
+                  : 'emerald',
+            )
+          }
         }
 
         if (isRacing) {
-          this.coneManager.update(this.physics.state, frameDt, (hitPos) => {
+          this.trackFeatures.update(this.physics.state, frameDt, (hit) => {
             this.physics.awardConeHit()
-            this.physicsCallbacks.onConeHit?.(hitPos)
+            this.audio.playPropSmash(hit.kind)
+            this.vfx.spawnPropDebris(
+              hit.position,
+              this.physics.state.vx,
+              this.physics.state.vz,
+              hit.shardColor,
+            )
+            this.cameraRig.triggerImpactShake(0.12, 0.035)
+            this.comboManager.addChainEvent(150)
+            this.hooks.onFeedback?.('+150 SMASH!', 'amber')
           })
+        }
+
+        if (this.isAiRaceActive() && (this.phase === 'RACING' || this.phase === 'FINISHED')) {
+          const aiRunning = this.spCountdownTimer <= 0
+          if (aiRunning) {
+            this.aiRaceElapsed += frameDt
+          }
+          this.aiManager.update(
+            this.spline,
+            this.physics.state,
+            this.aiRaceElapsed,
+            frameDt,
+            aiRunning,
+            this.worldElapsed,
+            (rivalName) => {
+              this.audio.playOvertakeChime()
+              this.comboManager.addChainEvent(150)
+              this.hooks.onFeedback?.(`OVERTAKE ${rivalName}! +150`, 'emerald')
+            },
+            (x, y, z, col) => {
+              this.vfx.spawnExternalPuff(x, y, z, col)
+            },
+            (pushX, pushZ) => {
+              this.physics.applySoftSeparation(pushX, pushZ)
+            },
+          )
         }
 
         this.coinManager.update(
@@ -1018,6 +1283,12 @@ export class GameEngine {
       this.countdownDisplayText,
       this.countdownLocked,
     )
+    const aiActive = this.isAiRaceActive()
+    const raceStandings: RaceStandingEntry[] = aiActive
+      ? this.aiManager.getStandings(this.racerName, this.selectedCarId, s)
+      : []
+    const localRaceRank =
+      raceStandings.find((entry) => entry.isPlayer)?.rank ?? 1
 
     this.hooks.onTelemetry({
       phase: this.phase,
@@ -1025,12 +1296,14 @@ export class GameEngine {
       trackName: this.trackDef.name,
       activeSurface: s.activeSurface,
       handlingMode: this.physics.getHandlingMode(),
+      singlePlayerMode: this.singlePlayerMode,
       selectedCarId: this.selectedCarId,
       elapsedTime: s.elapsedTime,
       finishTime: s.finishTime,
       speedKmh: Math.round(Math.abs(s.speed) * SPEED_TO_KMH),
       boostCharge: s.boostCharge,
       isBoosting: s.isBoosting,
+      speedLinesActive: this.speedLinesTimer > 0,
       isDrifting: s.isDrifting,
       driftCombo: s.driftCombo,
       progress: s.progress,
@@ -1047,6 +1320,18 @@ export class GameEngine {
       ghostEnabled: this.ghostEnabled,
       hasActiveGhost,
       splitDelta,
+      showOnboardingHint:
+        !this.hasCompletedOnboarding &&
+        this.phase === 'RACING' &&
+        !((this.multiplayer.isInRoom() && this.countdownLocked) ||
+          (!this.multiplayer.isInRoom() && this.spCountdownTimer > 0)),
+      countdownText: this.multiplayer.isInRoom()
+        ? this.countdownDisplayText
+        : this.spCountdownText,
+      combo: this.comboManager.getTelemetry(),
+      isAiRaceActive: aiActive,
+      raceStandings,
+      localRaceRank,
       multiplayer: mpTelemetry,
     })
   }
@@ -1065,7 +1350,8 @@ export class GameEngine {
     this.disposeGhostMesh()
     this.disposeAllRivals()
     this.multiplayer.dispose()
-    this.coneManager.dispose()
+    this.aiManager.dispose()
+    this.trackFeatures.dispose()
     this.coinManager.dispose()
     this.vfx.dispose()
     this.world.dispose()

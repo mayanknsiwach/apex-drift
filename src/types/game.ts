@@ -2,11 +2,31 @@ import type * as THREE from 'three'
 
 export type HandlingMode = 'ARCADE' | 'PRO'
 
+export type SinglePlayerMode = 'RACE' | 'TIME_TRIAL'
+
+export type PropKind = 'CONE' | 'BARRIER' | 'CRATE' | 'BARREL' | 'ICE_CRYSTAL'
+
 export type SurfaceType = 'LIMESTONE' | 'DIRT' | 'ASPHALT' | 'ICE'
 
 export type TrackEnvironment = 'COASTAL' | 'CANYON' | 'HARBOR' | 'GLACIER' | 'MIXED'
 
 export type CarId = 'dune-hauler' | 'apex-hatch' | 'solstice-wedge' | 'ridge-runner'
+
+export type UpgradeCategory = 'engine' | 'tires' | 'turbo'
+
+export interface CarUpgradeLevels {
+  engine: number
+  tires: number
+  turbo: number
+}
+
+export interface TrackStarsEntry {
+  winner: boolean
+  driftMaster: boolean
+  goldTime: boolean
+}
+
+export type TrackStarKey = keyof TrackStarsEntry
 
 export type MedalTier = 'NONE' | 'BRONZE' | 'SILVER' | 'GOLD'
 
@@ -91,7 +111,7 @@ export interface GhostRecording {
 
 export type SurfaceAudioType = SurfaceType
 
-export type HudFeedbackTone = 'amber' | 'sky' | 'emerald'
+export type HudFeedbackTone = 'amber' | 'sky' | 'emerald' | 'gold' | 'red'
 
 export interface HudFeedbackEvent {
   id: number
@@ -103,8 +123,12 @@ export interface SurfaceProfile {
   id: SurfaceType
   name: string
   gripMult: number
+  driftSlipMult: number
+  lateralDampingMult: number
   speedMult: number
   boostChargeMult: number
+  highSpeedSparks?: boolean
+  iceSpray?: boolean
   roadColor: string
   shoulderColor: string
   wallColor: string
@@ -126,8 +150,11 @@ export interface CarStats {
 export interface CarModifiers {
   speedMult: number
   boostSpeedMult: number
+  accelMult: number
   turnMult: number
+  tireGripMult: number
   boostChargeMult: number
+  boostDurationMult: number
   lowGripMitigation: number
 }
 
@@ -151,6 +178,11 @@ export interface SaveData {
   unlockedCarIds: CarId[]
   selectedCarId: CarId
   handlingMode: HandlingMode
+  upgrades: Record<CarId, CarUpgradeLevels>
+  trackStars: Record<string, TrackStarsEntry>
+  goldFinishUnlocked: boolean
+  useGoldFinish: boolean
+  hasCompletedOnboarding: boolean
 }
 
 export interface InputState {
@@ -173,6 +205,15 @@ export interface TrackControlPoint {
 export interface TrackRatioRange {
   startRatio: number
   endRatio: number
+  lateralRatio?: number
+  widthRatio?: number
+}
+
+export interface IcePatchPlacement {
+  ratio: number
+  lateralRatio: number
+  radiusLength?: number
+  radiusWidth?: number
 }
 
 export interface TrackSurfaceOverride {
@@ -221,7 +262,9 @@ export interface TrackDefinition {
   noOuterRailRanges: ReadonlyArray<TrackRatioRange>
   cones: ReadonlyArray<ConePlacement>
   coins: ReadonlyArray<CoinPlacement>
+  icePatches?: ReadonlyArray<IcePatchPlacement>
   medalTimes: MedalTimes
+  driftMasterScore: number
   unlockedByDefault?: boolean
   unlocksAfterTrackId?: string
   unlockCost: number
@@ -249,6 +292,8 @@ export interface TrackSample {
   hasRightWall: boolean
   innerCurbSide: CurbSide
   isBoostPad: boolean
+  boostPadLateralRatio: number
+  boostPadWidthRatio: number
   isJumpRamp: boolean
 }
 
@@ -273,9 +318,12 @@ export interface TrackQueryResult {
 
 export interface EngineEventCallbacks {
   onBoostStart?: () => void
+  onBoostPadHit?: (position: THREE.Vector3) => void
   onConeHit?: (position: THREE.Vector3) => void
   onCoinCollect?: (position: THREE.Vector3) => void
   onWallScrape?: (position: THREE.Vector3, intensity: number) => void
+  onWallSlam?: (position: THREE.Vector3) => void
+  onIcePatchEnter?: (position: THREE.Vector3) => void
   onJumpLaunch?: (position: THREE.Vector3) => void
   onLanding?: (position: THREE.Vector3, impactSpeed: number) => void
   onWaterSplash?: (position: THREE.Vector3) => void
@@ -313,6 +361,7 @@ export interface CarState {
   isBoosting: boolean
   isBraking: boolean
   wasOnJumpRamp: boolean
+  isOnIcePatch: boolean
   activeSurface: SurfaceType
   boostCharge: number
   driftCombo: number
@@ -333,18 +382,41 @@ export interface CarState {
   totalCoinsInTrack: number
 }
 
+export interface ComboTelemetry {
+  unbankedPoints: number
+  multiplier: number
+  graceRatio: number
+  totalBankedScore: number
+  comboCoinsEarned: number
+  active: boolean
+}
+
+export interface RaceStandingEntry {
+  id: string
+  name: string
+  carId: CarId
+  colorHex: string
+  progress: number
+  finished: boolean
+  finishTime: number | null
+  rank: number
+  isPlayer: boolean
+}
+
 export interface HudTelemetry {
   phase: RunPhase
   trackId: string
   trackName: string
   activeSurface: SurfaceType
   handlingMode: HandlingMode
+  singlePlayerMode: SinglePlayerMode
   selectedCarId: CarId
   elapsedTime: number
   finishTime: number | null
   speedKmh: number
   boostCharge: number
   isBoosting: boolean
+  speedLinesActive: boolean
   isDrifting: boolean
   driftCombo: number
   progress: number
@@ -361,5 +433,11 @@ export interface HudTelemetry {
   ghostEnabled: boolean
   hasActiveGhost: boolean
   splitDelta: number | null
+  showOnboardingHint: boolean
+  countdownText: string | null
+  combo: ComboTelemetry
+  isAiRaceActive: boolean
+  raceStandings: RaceStandingEntry[]
+  localRaceRank: number
   multiplayer: MultiplayerTelemetry | null
 }

@@ -9,7 +9,8 @@ import { MultiplayerLobby } from './components/MultiplayerLobby'
 import { MultiplayerPodium } from './components/MultiplayerPodium'
 import { PauseModal } from './components/PauseModal'
 import { TrackSelect } from './components/TrackSelect'
-import { COASTAL_VIADUCT_TRACK, TRACKS } from './config/tracks'
+import { canAffordAnyUpgradeOrCar, createStockUpgrades, MAX_UPGRADE_LEVEL } from './config/cars'
+import { COASTAL_VIADUCT_TRACK, getTrackById, TRACKS } from './config/tracks'
 import { GameEngine } from './engine/GameEngine'
 import type { InputManager } from './engine/InputManager'
 import type {
@@ -21,6 +22,10 @@ import type {
   HudTelemetry,
   MedalTier,
   SaveData,
+  SinglePlayerMode,
+  TrackStarKey,
+  TrackStarsEntry,
+  UpgradeCategory,
 } from './types/game'
 import {
   buildChallengeUrl,
@@ -29,8 +34,10 @@ import {
   extractChallengeFromHash,
 } from './utils/challengeCodec'
 import {
+  cgCanShowMidgameAd,
   cgCreateInviteLink,
   cgGetInviteParam,
+  cgHappytime,
   cgRequestMidgameAd,
   cgRequestRewardedAd,
   getCrazyGamesStatus,
@@ -39,12 +46,16 @@ import {
 import type { CrazyGamesStatus } from './utils/crazyGames'
 import { buildRoomInviteUrl, extractRoomFromHash } from './utils/roomLink'
 import {
+  createEmptyTrackStars,
   getBetterMedal,
   getMedalBonus,
+  getTotalStarCount,
   hydrateSaveFromCrazyData,
   loadGhostRecording,
   loadSaveData,
+  MAX_TOTAL_STARS,
   sanitizeRacerName,
+  STAR_FIRST_TIME_BONUS,
   writeSaveData,
 } from './utils/storage'
 
@@ -62,6 +73,21 @@ function getMultiplayerPlacementReward(rank: number | null): number {
       return 15
     default:
       return 15
+  }
+}
+
+function getAiPlacementBonus(rank: number | null): number {
+  switch (rank) {
+    case 1:
+      return 50
+    case 2:
+      return 35
+    case 3:
+      return 20
+    case 4:
+      return 10
+    default:
+      return 0
   }
 }
 
@@ -87,6 +113,7 @@ export function App() {
   const [cgStatus, setCgStatus] = useState<CrazyGamesStatus>(getCrazyGamesStatus)
   const [isRewardedAdBusy, setIsRewardedAdBusy] = useState(false)
   const [activeTrackId, setActiveTrackId] = useState<string>(COASTAL_VIADUCT_TRACK.id)
+  const [singlePlayerMode, setSinglePlayerMode] = useState<SinglePlayerMode>('RACE')
   const [uiOverlay, setUiOverlay] = useState<UiOverlay>('NONE')
   const [previewCarId, setPreviewCarId] = useState<CarId>(saveData.selectedCarId)
   const [incomingChallenge, setIncomingChallenge] = useState<GhostRecording | null>(null)
@@ -105,12 +132,14 @@ export function App() {
     trackName: COASTAL_VIADUCT_TRACK.name,
     activeSurface: COASTAL_VIADUCT_TRACK.primarySurface,
     handlingMode: saveData.handlingMode,
+    singlePlayerMode: 'RACE',
     selectedCarId: saveData.selectedCarId,
     elapsedTime: 0,
     finishTime: null,
     speedKmh: 0,
     boostCharge: 0,
     isBoosting: false,
+    speedLinesActive: false,
     isDrifting: false,
     driftCombo: 0,
     progress: 0,
@@ -120,6 +149,18 @@ export function App() {
     coinsCollected: 0,
     totalCoinsInTrack: COASTAL_VIADUCT_TRACK.coins.length,
     medalTimes: COASTAL_VIADUCT_TRACK.medalTimes,
+    countdownText: null,
+    combo: {
+      unbankedPoints: 0,
+      multiplier: 1,
+      graceRatio: 0,
+      totalBankedScore: 0,
+      comboCoinsEarned: 0,
+      active: false,
+    },
+    isAiRaceActive: false,
+    raceStandings: [],
+    localRaceRank: 1,
     isMuted: false,
     audioState: 'uninitialized',
     isPaused: false,
@@ -127,6 +168,7 @@ export function App() {
     ghostEnabled: saveData.ghostEnabled,
     hasActiveGhost: false,
     splitDelta: null,
+    showOnboardingHint: !saveData.hasCompletedOnboarding,
     multiplayer: null,
   }))
 
@@ -135,7 +177,28 @@ export function App() {
     isNewBest: boolean
     unlockedNextTrackId: string | null
     hasShareableGhost: boolean
-  }>({ medal: 'NONE', isNewBest: false, unlockedNextTrackId: null, hasShareableGhost: false })
+    comboScore: number
+    comboCoins: number
+    aiPlacementRank: number | null
+    aiCoins: number
+    trackStars: TrackStarsEntry
+    newlyEarnedStars: TrackStarKey[]
+    starCoins: number
+    hasDoubledCoins: boolean
+  }>({
+    medal: 'NONE',
+    isNewBest: false,
+    unlockedNextTrackId: null,
+    hasShareableGhost: false,
+    comboScore: 0,
+    comboCoins: 0,
+    aiPlacementRank: null,
+    aiCoins: 0,
+    trackStars: createEmptyTrackStars(),
+    newlyEarnedStars: [],
+    starCoins: 0,
+    hasDoubledCoins: false,
+  })
 
   const [feedbacks, setFeedbacks] = useState<HudFeedbackEvent[]>([])
   const [isTouchDevice] = useState<boolean>(detectTouchDevice)
@@ -171,6 +234,9 @@ export function App() {
       finishTime: number
       medal: MedalTier
       coinsCollected: number
+      comboScore: number
+      comboCoins: number
+      aiPlacementRank: number | null
       recording: GhostRecording
       savedNewPbGhost: boolean
       multiplayerRank: number | null
@@ -178,7 +244,7 @@ export function App() {
       lastFinishedRecordingRef.current = info.recording
       if (info.multiplayerRank === null) {
         singlePlayerCompletionsRef.current += 1
-        if (singlePlayerCompletionsRef.current % 3 === 0) {
+        if (cgCanShowMidgameAd(singlePlayerCompletionsRef.current)) {
           pendingMidgameAdRef.current = true
         }
       }
@@ -188,10 +254,59 @@ export function App() {
         const nextBestTime = isNewBest ? info.finishTime : prevBest
         const nextMedal = getBetterMedal(prev.bestMedals[info.trackId], info.medal)
 
+        const aiCoins =
+          info.multiplayerRank === null
+            ? getAiPlacementBonus(info.aiPlacementRank)
+            : 0
+
+        const prevStars = prev.trackStars[info.trackId] ?? createEmptyTrackStars()
+        let nextTrackStarsMap = prev.trackStars
+        let updatedStarsForTrack = prevStars
+        const newlyEarnedStars: TrackStarKey[] = []
+        let starCoins = 0
+        let nextGoldFinishUnlocked = prev.goldFinishUnlocked
+
+        if (info.multiplayerRank === null) {
+          const trackDef = getTrackById(info.trackId)
+          const earnedWinner = info.aiPlacementRank === 1
+          const earnedDriftMaster = info.comboScore >= trackDef.driftMasterScore
+          const earnedGoldTime = info.medal === 'GOLD'
+
+          if (earnedWinner && !prevStars.winner) newlyEarnedStars.push('winner')
+          if (earnedDriftMaster && !prevStars.driftMaster) {
+            newlyEarnedStars.push('driftMaster')
+          }
+          if (earnedGoldTime && !prevStars.goldTime) newlyEarnedStars.push('goldTime')
+
+          updatedStarsForTrack = {
+            winner: prevStars.winner || earnedWinner,
+            driftMaster: prevStars.driftMaster || earnedDriftMaster,
+            goldTime: prevStars.goldTime || earnedGoldTime,
+          }
+          nextTrackStarsMap = {
+            ...prev.trackStars,
+            [info.trackId]: updatedStarsForTrack,
+          }
+          starCoins = newlyEarnedStars.length * STAR_FIRST_TIME_BONUS
+          if (getTotalStarCount(nextTrackStarsMap) >= MAX_TOTAL_STARS) {
+            nextGoldFinishUnlocked = true
+          }
+          if (newlyEarnedStars.length > 0) {
+            engineRef.current?.playStarStampSound()
+          }
+          if (info.aiPlacementRank === 1 || newlyEarnedStars.length > 0) {
+            cgHappytime()
+          }
+        }
+
         const reward =
           info.multiplayerRank !== null
             ? getMultiplayerPlacementReward(info.multiplayerRank)
-            : info.coinsCollected + getMedalBonus(info.medal)
+            : info.coinsCollected +
+              getMedalBonus(info.medal) +
+              info.comboCoins +
+              aiCoins +
+              starCoins
 
         if (info.multiplayerRank !== null) {
           setMpRewardCoins(reward)
@@ -214,6 +329,8 @@ export function App() {
           bestTimes: { ...prev.bestTimes, [info.trackId]: nextBestTime },
           bestMedals: { ...prev.bestMedals, [info.trackId]: nextMedal },
           unlockedTrackIds: Array.from(unlockedSet),
+          trackStars: nextTrackStarsMap,
+          goldFinishUnlocked: nextGoldFinishUnlocked,
         }
         writeSaveData(nextSave)
         setFinishResult({
@@ -221,6 +338,14 @@ export function App() {
           isNewBest,
           unlockedNextTrackId,
           hasShareableGhost: info.recording.frames.length >= 2,
+          comboScore: info.comboScore,
+          comboCoins: info.comboCoins,
+          aiPlacementRank: info.aiPlacementRank,
+          aiCoins,
+          trackStars: updatedStarsForTrack,
+          newlyEarnedStars,
+          starCoins,
+          hasDoubledCoins: false,
         })
         return nextSave
       })
@@ -242,6 +367,14 @@ export function App() {
         onFeedback: (label, tone) => {
           pushFeedback(label, tone)
         },
+        onOnboardingCompleted: () => {
+          setSaveData((prev) => {
+            if (prev.hasCompletedOnboarding) return prev
+            const next: SaveData = { ...prev, hasCompletedOnboarding: true }
+            writeSaveData(next)
+            return next
+          })
+        },
         onRaceFinished: handleRaceFinished,
       },
       COASTAL_VIADUCT_TRACK.id,
@@ -249,6 +382,9 @@ export function App() {
       initialSave.handlingMode,
       initialSave.racerName,
       initialSave.ghostEnabled,
+      initialSave.upgrades,
+      initialSave.useGoldFinish,
+      initialSave.hasCompletedOnboarding,
     )
     engineRef.current = engine
     setInputManager(engine.inputManager)
@@ -277,10 +413,12 @@ export function App() {
       if (hydrated) {
         setSaveData(hydrated)
         setPreviewCarId(hydrated.selectedCarId)
-        engine.setCar(hydrated.selectedCarId)
+        engine.setCar(hydrated.selectedCarId, hydrated.useGoldFinish)
+        engine.setCarUpgrades(hydrated.upgrades)
         engine.setHandlingMode(hydrated.handlingMode)
         engine.setRacerName(hydrated.racerName)
         engine.setGhostEnabled(hydrated.ghostEnabled)
+        engine.setOnboardingCompleted(hydrated.hasCompletedOnboarding)
       }
 
       const cgRoom = cgGetInviteParam('room')
@@ -358,33 +496,45 @@ export function App() {
     }
   }, [])
 
+  const handleSelectSinglePlayerMode = useCallback((mode: SinglePlayerMode) => {
+    setSinglePlayerMode(mode)
+    engineRef.current?.setSinglePlayerMode(mode)
+  }, [])
+
   const handlePlay = useCallback(() => {
     setSharedChallengeUrl(null)
     setActiveChallenge(null)
     engineRef.current?.setChallengeGhost(null)
+    engineRef.current?.setSinglePlayerMode(singlePlayerMode)
     setUiOverlay('NONE')
     setFeedbacks([])
     engineRef.current?.startRace(activeTrackId)
-  }, [activeTrackId])
+  }, [activeTrackId, singlePlayerMode])
 
-  const handleSelectAndPlayTrack = useCallback((trackId: string) => {
-    setSharedChallengeUrl(null)
-    setActiveChallenge(null)
-    engineRef.current?.setChallengeGhost(null)
-    setActiveTrackId(trackId)
-    setUiOverlay('NONE')
-    setFeedbacks([])
-    engineRef.current?.startRace(trackId)
-  }, [])
+  const handleSelectAndPlayTrack = useCallback(
+    (trackId: string) => {
+      setSharedChallengeUrl(null)
+      setActiveChallenge(null)
+      engineRef.current?.setChallengeGhost(null)
+      engineRef.current?.setSinglePlayerMode(singlePlayerMode)
+      setActiveTrackId(trackId)
+      setUiOverlay('NONE')
+      setFeedbacks([])
+      engineRef.current?.startRace(trackId)
+    },
+    [singlePlayerMode],
+  )
 
   const handleAcceptChallenge = useCallback(() => {
     if (!incomingChallenge) return
     const challenge = incomingChallenge
     setIncomingChallenge(null)
     setActiveChallenge(challenge)
+    setSinglePlayerMode('TIME_TRIAL')
     setActiveTrackId(challenge.trackId)
     setUiOverlay('NONE')
     setFeedbacks([])
+    engineRef.current?.setSinglePlayerMode('TIME_TRIAL')
     engineRef.current?.setChallengeGhost(challenge)
     engineRef.current?.startRace(challenge.trackId)
     if (window.location.hash.startsWith('#challenge=')) {
@@ -488,6 +638,7 @@ export function App() {
       await cgRequestMidgameAd(
         () => engineRef.current?.setAdPaused(true),
         () => engineRef.current?.setAdPaused(false),
+        singlePlayerCompletionsRef.current,
       )
     } finally {
       adBusyRef.current = false
@@ -522,12 +673,54 @@ export function App() {
     }
   }, [isRewardedAdBusy, showShareToast])
 
+  const handleDoubleCoinsRewarded = useCallback(
+    async (baseCoins: number) => {
+      if (
+        adBusyRef.current ||
+        isRewardedAdBusy ||
+        finishResult.hasDoubledCoins ||
+        baseCoins <= 0
+      ) {
+        return
+      }
+      adBusyRef.current = true
+      setIsRewardedAdBusy(true)
+      try {
+        const rewarded = await cgRequestRewardedAd(
+          () => engineRef.current?.setAdPaused(true),
+          () => engineRef.current?.setAdPaused(false),
+        )
+        if (rewarded) {
+          setSaveData((prev) => {
+            const next: SaveData = {
+              ...prev,
+              totalCoins: prev.totalCoins + baseCoins,
+            }
+            writeSaveData(next)
+            return next
+          })
+          setFinishResult((prev) => ({ ...prev, hasDoubledCoins: true }))
+          engineRef.current?.playStarStampSound()
+          cgHappytime()
+          showShareToast(`2X COINS! +${baseCoins} AWARDED`)
+        } else {
+          showShareToast('AD UNAVAILABLE RIGHT NOW')
+        }
+      } finally {
+        adBusyRef.current = false
+        setIsRewardedAdBusy(false)
+      }
+    },
+    [finishResult.hasDoubledCoins, isRewardedAdBusy, showShareToast],
+  )
+
   const handleNextTrack = useCallback(
     async (nextTrackId: string) => {
       if (adBusyRef.current) return
       await maybeShowMidgameAd()
       setActiveChallenge(null)
       engineRef.current?.setChallengeGhost(null)
+      engineRef.current?.setSinglePlayerMode(singlePlayerMode)
       setSaveData((prev) => {
         const unlockedSet = new Set(prev.unlockedTrackIds)
         unlockedSet.add(nextTrackId)
@@ -543,7 +736,7 @@ export function App() {
       setFeedbacks([])
       engineRef.current?.startRace(nextTrackId)
     },
-    [maybeShowMidgameAd],
+    [maybeShowMidgameAd, singlePlayerMode],
   )
 
   const handleRestart = useCallback(async () => {
@@ -551,20 +744,35 @@ export function App() {
     if (!telemetry.multiplayer?.roomCode && telemetry.phase === 'FINISHED') {
       await maybeShowMidgameAd()
     }
+    if (!telemetry.multiplayer?.roomCode) {
+      engineRef.current?.setSinglePlayerMode(
+        activeChallenge ? 'TIME_TRIAL' : singlePlayerMode,
+      )
+    }
     setSharedChallengeUrl(null)
     setFeedbacks([])
     engineRef.current?.restartRace()
-  }, [maybeShowMidgameAd, telemetry.multiplayer?.roomCode, telemetry.phase])
+  }, [
+    activeChallenge,
+    maybeShowMidgameAd,
+    singlePlayerMode,
+    telemetry.multiplayer?.roomCode,
+    telemetry.phase,
+  ])
 
   const handleBackToMenu = useCallback(() => {
     setSharedChallengeUrl(null)
+    if (activeChallenge) {
+      setSinglePlayerMode('RACE')
+      engineRef.current?.setSinglePlayerMode('RACE')
+    }
     setActiveChallenge(null)
     engineRef.current?.setChallengeGhost(null)
     setUiOverlay('NONE')
     setFeedbacks([])
     engineRef.current?.setCar(saveData.selectedCarId)
     engineRef.current?.enterTitleScreen()
-  }, [saveData.selectedCarId])
+  }, [activeChallenge, saveData.selectedCarId])
 
   const handleOpenTracks = useCallback(() => {
     setSharedChallengeUrl(null)
@@ -712,9 +920,9 @@ export function App() {
 
   const handleCloseGarage = useCallback(() => {
     setUiOverlay('NONE')
-    engineRef.current?.setCar(saveData.selectedCarId)
+    engineRef.current?.setCar(saveData.selectedCarId, saveData.useGoldFinish)
     engineRef.current?.enterTitleScreen()
-  }, [saveData.selectedCarId])
+  }, [saveData.selectedCarId, saveData.useGoldFinish])
 
   const handlePreviewCar = useCallback((carId: CarId) => {
     setPreviewCarId(carId)
@@ -731,10 +939,12 @@ export function App() {
   }, [])
 
   const handleUnlockCar = useCallback((carId: CarId, cost: number) => {
+    let unlocked = false
     setSaveData((prev) => {
       if (prev.totalCoins < cost || prev.unlockedCarIds.includes(carId)) {
         return prev
       }
+      unlocked = true
       const next: SaveData = {
         ...prev,
         totalCoins: prev.totalCoins - cost,
@@ -745,6 +955,58 @@ export function App() {
       return next
     })
     engineRef.current?.setCar(carId)
+    if (unlocked) {
+      engineRef.current?.playGarageUpgradeJuice()
+      cgHappytime()
+    }
+  }, [])
+
+  const handleUpgradeCar = useCallback(
+    (carId: CarId, category: UpgradeCategory, cost: number) => {
+      let upgradedUpgrades: SaveData['upgrades'] | null = null
+      setSaveData((prev) => {
+        if (!prev.unlockedCarIds.includes(carId) || prev.totalCoins < cost) {
+          return prev
+        }
+        const currentCarUpgrades = prev.upgrades[carId] ?? createStockUpgrades()
+        const currentLvl = currentCarUpgrades[category]
+        if (currentLvl >= MAX_UPGRADE_LEVEL) return prev
+
+        const nextUpgrades = {
+          ...prev.upgrades,
+          [carId]: {
+            ...currentCarUpgrades,
+            [category]: currentLvl + 1,
+          },
+        }
+        upgradedUpgrades = nextUpgrades
+        const next: SaveData = {
+          ...prev,
+          totalCoins: prev.totalCoins - cost,
+          upgrades: nextUpgrades,
+        }
+        writeSaveData(next)
+        return next
+      })
+      if (upgradedUpgrades) {
+        engineRef.current?.setCarUpgrades(upgradedUpgrades)
+        engineRef.current?.playGarageUpgradeJuice()
+        cgHappytime()
+      }
+    },
+    [],
+  )
+
+  const handleToggleGoldFinish = useCallback(() => {
+    setSaveData((prev) => {
+      if (!prev.goldFinishUnlocked) return prev
+      const nextGold = !prev.useGoldFinish
+      const next: SaveData = { ...prev, useGoldFinish: nextGold }
+      writeSaveData(next)
+      engineRef.current?.setGoldFinish(nextGold)
+      return next
+    })
+    engineRef.current?.playGarageUpgradeJuice()
   }, [])
 
   const handleUnlockTrack = useCallback((trackId: string, cost: number) => {
@@ -809,6 +1071,8 @@ export function App() {
   }, [])
 
   const isMultiplayerActive = Boolean(telemetry.multiplayer?.roomCode)
+  const totalStars = getTotalStarCount(saveData.trackStars)
+  const hasAffordableUpgradeOrCar = canAffordAnyUpgradeOrCar(saveData)
 
   const showMobileControls =
     Boolean(inputManager) &&
@@ -879,6 +1143,8 @@ export function App() {
             handlingMode={saveData.handlingMode}
             racerName={saveData.racerName}
             totalCoins={saveData.totalCoins}
+            totalStars={totalStars}
+            hasAffordableUpgradeOrCar={hasAffordableUpgradeOrCar}
             isMuted={telemetry.isMuted}
             onPlay={handlePlay}
             onOpenTracks={handleOpenTracks}
@@ -913,9 +1179,11 @@ export function App() {
       {uiOverlay === 'TRACKS' && (
         <TrackSelect
           activeTrackId={activeTrackId}
+          singlePlayerMode={singlePlayerMode}
           saveData={saveData}
           sharedChallengeUrl={sharedChallengeUrl}
           hideExternalChallengeShare={cgStatus.isCrazyGamesEnv}
+          onSelectSinglePlayerMode={handleSelectSinglePlayerMode}
           onSelectAndPlay={handleSelectAndPlayTrack}
           onShareTrackChallenge={handleShareTrackChallenge}
           onUnlockTrack={handleUnlockTrack}
@@ -938,6 +1206,8 @@ export function App() {
           onPreviewCar={handlePreviewCar}
           onEquipCar={handleEquipCar}
           onUnlockCar={handleUnlockCar}
+          onUpgradeCar={handleUpgradeCar}
+          onToggleGoldFinish={handleToggleGoldFinish}
           onBack={handleCloseGarage}
         />
       )}
@@ -949,14 +1219,26 @@ export function App() {
           isNewBest={finishResult.isNewBest}
           unlockedNextTrackId={finishResult.unlockedNextTrackId}
           activeChallenge={activeChallenge}
+          comboScore={finishResult.comboScore}
+          comboCoins={finishResult.comboCoins}
+          aiPlacementRank={finishResult.aiPlacementRank}
+          aiCoins={finishResult.aiCoins}
+          trackStars={finishResult.trackStars}
+          newlyEarnedStars={finishResult.newlyEarnedStars}
+          starCoins={finishResult.starCoins}
+          totalStars={totalStars}
+          hasDoubledCoins={finishResult.hasDoubledCoins}
+          hasAffordableUpgradeOrCar={hasAffordableUpgradeOrCar}
+          singlePlayerMode={singlePlayerMode}
           hasShareableGhost={finishResult.hasShareableGhost}
           sharedChallengeUrl={sharedChallengeUrl}
           hideExternalChallengeShare={cgStatus.isCrazyGamesEnv}
           canShowRewardedAd={cgStatus.isCrazyGamesEnv && !cgStatus.hasAdblock}
           isAdLoading={isRewardedAdBusy}
-          onWatchRewardedAd={() => {
-            void handleWatchRewardedAd()
+          onDoubleCoinsRewarded={(baseCoins) => {
+            void handleDoubleCoinsRewarded(baseCoins)
           }}
+          onSelectSinglePlayerMode={handleSelectSinglePlayerMode}
           onShareChallenge={handleShareFinishChallenge}
           onNextTrack={(id) => {
             void handleNextTrack(id)
@@ -964,6 +1246,7 @@ export function App() {
           onRestart={() => {
             void handleRestart()
           }}
+          onOpenGarage={handleOpenGarage}
           onMenu={handleBackToMenu}
         />
       )}

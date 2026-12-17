@@ -1,14 +1,21 @@
 import { getSurfaceProfile } from '../config/surfaces'
 import { TRACKS } from '../config/tracks'
-import type { MedalTier, SaveData } from '../types/game'
+import type { MedalTier, SaveData, SinglePlayerMode } from '../types/game'
 import { formatRaceTime } from '../utils/format'
-import { loadGhostRecording } from '../utils/storage'
+import {
+  getTotalStarCount,
+  getTrackStars,
+  loadGhostRecording,
+  MAX_TOTAL_STARS,
+} from '../utils/storage'
 
 interface TrackSelectProps {
   activeTrackId: string
+  singlePlayerMode: SinglePlayerMode
   saveData: SaveData
   sharedChallengeUrl: string | null
   hideExternalChallengeShare?: boolean
+  onSelectSinglePlayerMode: (mode: SinglePlayerMode) => void
   onSelectAndPlay: (trackId: string) => void
   onShareTrackChallenge: (trackId: string) => void
   onUnlockTrack: (trackId: string, cost: number) => void
@@ -22,14 +29,18 @@ function getMedalLabel(medal: MedalTier | undefined): string | null {
 
 export function TrackSelect({
   activeTrackId,
+  singlePlayerMode,
   saveData,
   sharedChallengeUrl,
   hideExternalChallengeShare = false,
+  onSelectSinglePlayerMode,
   onSelectAndPlay,
   onShareTrackChallenge,
   onUnlockTrack,
   onBack,
 }: TrackSelectProps) {
+  const totalStars = getTotalStarCount(saveData.trackStars)
+
   return (
     <div className="modal-backdrop">
       <div className="panel-shell" role="dialog" aria-modal="true" aria-label="Select track">
@@ -39,6 +50,9 @@ export function TrackSelect({
             <h2 className="panel-title">SELECT TRACK</h2>
           </div>
           <div className="panel-header-right">
+            <span className="stars-summary-badge" aria-label={`Mastery stars ${totalStars} of ${MAX_TOTAL_STARS}`}>
+              ★ {totalStars} / {MAX_TOTAL_STARS}
+            </span>
             <div className="coin-wallet-pill">
               <span className="coin-icon" aria-hidden="true" />
               <span>{saveData.totalCoins}</span>
@@ -47,6 +61,23 @@ export function TrackSelect({
               BACK
             </button>
           </div>
+        </div>
+
+        <div className="sp-mode-bar" role="group" aria-label="Single player game mode">
+          <button
+            type="button"
+            className={`sp-mode-pill ${singlePlayerMode === 'RACE' ? 'sp-mode-pill--active' : ''}`}
+            onClick={() => onSelectSinglePlayerMode('RACE')}
+          >
+            RACE · 3 AI
+          </button>
+          <button
+            type="button"
+            className={`sp-mode-pill ${singlePlayerMode === 'TIME_TRIAL' ? 'sp-mode-pill--active' : ''}`}
+            onClick={() => onSelectSinglePlayerMode('TIME_TRIAL')}
+          >
+            TIME TRIAL · GHOST
+          </button>
         </div>
 
         {sharedChallengeUrl && !hideExternalChallengeShare && (
@@ -69,6 +100,7 @@ export function TrackSelect({
             const surf = getSurfaceProfile(track.primarySurface)
             const canAfford = saveData.totalCoins >= track.unlockCost
             const hasSavedGhost = Boolean(loadGhostRecording(track.id))
+            const stars = getTrackStars(saveData, track.id)
 
             return (
               <div
@@ -89,6 +121,27 @@ export function TrackSelect({
                 </div>
 
                 <h3 className="track-tile-name">{track.name}</h3>
+
+                <div className="track-stars-row" aria-label="Track mastery stars">
+                  <span
+                    className={`track-star-chip ${stars.winner ? 'track-star-chip--lit' : ''}`}
+                    title="Win 1st Place in Race mode"
+                  >
+                    {stars.winner ? '★' : '☆'} WIN
+                  </span>
+                  <span
+                    className={`track-star-chip ${stars.driftMaster ? 'track-star-chip--lit' : ''}`}
+                    title={`Bank ${track.driftMasterScore.toLocaleString()} drift score`}
+                  >
+                    {stars.driftMaster ? '★' : '☆'} {track.driftMasterScore.toLocaleString()}
+                  </span>
+                  <span
+                    className={`track-star-chip ${stars.goldTime ? 'track-star-chip--lit' : ''}`}
+                    title={`Beat ${track.medalTimes.gold}s Gold Time`}
+                  >
+                    {stars.goldTime ? '★' : '☆'} &lt;{track.medalTimes.gold}s
+                  </span>
+                </div>
 
                 <div className="track-tile-meta">
                   <span>
@@ -115,7 +168,11 @@ export function TrackSelect({
                       className="track-tile-cta"
                       onClick={() => onSelectAndPlay(track.id)}
                     >
-                      {isActive ? 'PLAY TRACK' : 'RACE'}
+                      {isActive
+                        ? 'PLAY TRACK'
+                        : singlePlayerMode === 'RACE'
+                          ? 'RACE'
+                          : 'TIME TRIAL'}
                     </button>
                     {hasSavedGhost && !hideExternalChallengeShare && (
                       <button

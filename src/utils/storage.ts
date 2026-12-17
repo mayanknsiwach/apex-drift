@@ -1,15 +1,40 @@
+import {
+  createAllStockUpgrades,
+  createStockUpgrades,
+  MAX_UPGRADE_LEVEL,
+} from '../config/cars'
 import type {
   CarId,
+  CarUpgradeLevels,
   GhostFrame,
   GhostRecording,
   HandlingMode,
   MedalTier,
   SaveData,
+  TrackStarsEntry,
 } from '../types/game'
 import { cgDataGetItem, cgDataSetItem } from './crazyGames'
 
 const SAVE_KEY = 'apex_drift_save_v1'
 const GHOST_KEY_PREFIX = 'apex_drift_ghost_'
+
+export const STAR_FIRST_TIME_BONUS = 30
+export const MAX_TOTAL_STARS = 15
+
+const ALL_CAR_IDS: ReadonlyArray<CarId> = [
+  'dune-hauler',
+  'apex-hatch',
+  'solstice-wedge',
+  'ridge-runner',
+]
+
+const ALL_TRACK_IDS: ReadonlyArray<string> = [
+  'coastal-viaduct',
+  'canyon-switchbacks',
+  'harbor-highway',
+  'glacier-ridge',
+  'sky-arch-gauntlet',
+]
 
 const DEFAULT_UNLOCKED_TRACKS = ['coastal-viaduct', 'canyon-switchbacks']
 const DEFAULT_UNLOCKED_CARS: CarId[] = ['dune-hauler']
@@ -26,6 +51,66 @@ export function sanitizeRacerName(raw: string): string {
   return cleaned.trim().length > 0 ? cleaned : 'DRIVER'
 }
 
+function clampUpgradeLevel(v: unknown): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 0
+  return Math.max(0, Math.min(MAX_UPGRADE_LEVEL, Math.floor(v)))
+}
+
+function normalizeUpgrades(raw: unknown): Record<CarId, CarUpgradeLevels> {
+  const result = createAllStockUpgrades()
+  if (!raw || typeof raw !== 'object') return result
+  const rec = raw as Record<string, Partial<CarUpgradeLevels> | undefined>
+  for (const carId of ALL_CAR_IDS) {
+    const entry = rec[carId]
+    if (entry && typeof entry === 'object') {
+      result[carId] = {
+        engine: clampUpgradeLevel(entry.engine),
+        tires: clampUpgradeLevel(entry.tires),
+        turbo: clampUpgradeLevel(entry.turbo),
+      }
+    }
+  }
+  return result
+}
+
+export function createEmptyTrackStars(): TrackStarsEntry {
+  return { winner: false, driftMaster: false, goldTime: false }
+}
+
+function normalizeTrackStars(raw: unknown): Record<string, TrackStarsEntry> {
+  const result: Record<string, TrackStarsEntry> = {}
+  if (!raw || typeof raw !== 'object') return result
+  const rec = raw as Record<string, Partial<TrackStarsEntry> | undefined>
+  for (const trackId of ALL_TRACK_IDS) {
+    const entry = rec[trackId]
+    if (entry && typeof entry === 'object') {
+      result[trackId] = {
+        winner: Boolean(entry.winner),
+        driftMaster: Boolean(entry.driftMaster),
+        goldTime: Boolean(entry.goldTime),
+      }
+    }
+  }
+  return result
+}
+
+export function getTrackStars(save: SaveData, trackId: string): TrackStarsEntry {
+  return save.trackStars[trackId] ?? createEmptyTrackStars()
+}
+
+export function getTrackStarCount(entry: TrackStarsEntry | undefined): number {
+  if (!entry) return 0
+  return (entry.winner ? 1 : 0) + (entry.driftMaster ? 1 : 0) + (entry.goldTime ? 1 : 0)
+}
+
+export function getTotalStarCount(trackStars: Record<string, TrackStarsEntry>): number {
+  let total = 0
+  for (const trackId of ALL_TRACK_IDS) {
+    total += getTrackStarCount(trackStars[trackId])
+  }
+  return total
+}
+
 export function createDefaultSave(): SaveData {
   return {
     racerName: 'DRIVER',
@@ -37,6 +122,11 @@ export function createDefaultSave(): SaveData {
     unlockedCarIds: [...DEFAULT_UNLOCKED_CARS],
     selectedCarId: 'dune-hauler',
     handlingMode: 'ARCADE',
+    upgrades: createAllStockUpgrades(),
+    trackStars: {},
+    goldFinishUnlocked: false,
+    useGoldFinish: false,
+    hasCompletedOnboarding: false,
   }
 }
 
@@ -63,6 +153,16 @@ function parseSaveData(raw: string | null): SaveData {
     const handlingMode: HandlingMode =
       parsed.handlingMode === 'PRO' ? 'PRO' : 'ARCADE'
 
+    const upgrades = normalizeUpgrades(parsed.upgrades)
+    const trackStars = normalizeTrackStars(parsed.trackStars)
+    const totalStars = getTotalStarCount(trackStars)
+    const goldFinishUnlocked = Boolean(parsed.goldFinishUnlocked) || totalStars >= MAX_TOTAL_STARS
+    const useGoldFinish = goldFinishUnlocked && Boolean(parsed.useGoldFinish)
+    const hasCompletedOnboarding =
+      Boolean(parsed.hasCompletedOnboarding) ||
+      Object.keys(parsed.bestTimes ?? {}).length > 0 ||
+      totalStars > 0
+
     return {
       racerName:
         typeof parsed.racerName === 'string'
@@ -86,6 +186,11 @@ function parseSaveData(raw: string | null): SaveData {
       unlockedCarIds: Array.from(unlockedCars),
       selectedCarId: selectedCar,
       handlingMode,
+      upgrades,
+      trackStars,
+      goldFinishUnlocked,
+      useGoldFinish,
+      hasCompletedOnboarding,
     }
   } catch {
     return defaults
@@ -143,9 +248,38 @@ export function hydrateSaveFromCrazyData(): SaveData | null {
     new Set<CarId>([...local.unlockedCarIds, ...cloud.unlockedCarIds]),
   )
 
+  const mergedUpgrades = createAllStockUpgrades()
+  for (const cid of ALL_CAR_IDS) {
+    const lu = local.upgrades[cid] ?? createStockUpgrades()
+    const cu = cloud.upgrades[cid] ?? createStockUpgrades()
+    mergedUpgrades[cid] = {
+      engine: Math.max(lu.engine, cu.engine),
+      tires: Math.max(lu.tires, cu.tires),
+      turbo: Math.max(lu.turbo, cu.turbo),
+    }
+  }
+
+  const mergedStars: Record<string, TrackStarsEntry> = {}
+  for (const tid of ALL_TRACK_IDS) {
+    const ls = local.trackStars[tid] ?? createEmptyTrackStars()
+    const cs = cloud.trackStars[tid] ?? createEmptyTrackStars()
+    if (ls.winner || ls.driftMaster || ls.goldTime || cs.winner || cs.driftMaster || cs.goldTime) {
+      mergedStars[tid] = {
+        winner: ls.winner || cs.winner,
+        driftMaster: ls.driftMaster || cs.driftMaster,
+        goldTime: ls.goldTime || cs.goldTime,
+      }
+    }
+  }
+
+  const totalStars = getTotalStarCount(mergedStars)
+  const goldFinishUnlocked =
+    local.goldFinishUnlocked || cloud.goldFinishUnlocked || totalStars >= MAX_TOTAL_STARS
+
   const localIsFresh =
     local.totalCoins === 0 &&
     Object.keys(local.bestTimes).length === 0 &&
+    totalStars === 0 &&
     local.unlockedCarIds.length <= DEFAULT_UNLOCKED_CARS.length
 
   const merged: SaveData = {
@@ -158,6 +292,14 @@ export function hydrateSaveFromCrazyData(): SaveData | null {
     unlockedCarIds: unlockedCars,
     selectedCarId: localIsFresh ? cloud.selectedCarId : local.selectedCarId,
     handlingMode: localIsFresh ? cloud.handlingMode : local.handlingMode,
+    upgrades: mergedUpgrades,
+    trackStars: mergedStars,
+    goldFinishUnlocked,
+    useGoldFinish:
+      goldFinishUnlocked &&
+      (localIsFresh ? cloud.useGoldFinish : local.useGoldFinish),
+    hasCompletedOnboarding:
+      local.hasCompletedOnboarding || cloud.hasCompletedOnboarding,
   }
 
   writeSaveData(merged)
